@@ -1,619 +1,230 @@
-﻿
-import { CONFIG } from "./config.js";
 import { api } from "./api.js";
+import { bindAuthentication } from "./authentication.js";
+import { CONFIG } from "./config.js";
+import { createAdministration } from "./administration.js";
+import { createConnectivity } from "./connectivity.js";
+import { createControl } from "./control.js";
+import { createMonitoring } from "./monitoring.js";
+import { startNavigation } from "./navigation.js";
+import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "./state.js";
 import { VehicleSocket } from "./websocket.js";
-import { setIndicator, toast, addEvent } from "./ui.js";
 
-const $ = (id) => document.getElementById(id);
+const get = id => document.getElementById(id);
+const pickers = [...document.querySelectorAll("[data-vehicle-picker]")];
+const connectivity = createConnectivity(api);
+const renderAdministration = createAdministration();
+const monitor = createMonitoring({ refresh: () => reconcile() });
+const control = createControl(api, { confirmMovement, onDenied });
+let route;
+let adminSection;
+let session;
+let selection;
+let socket;
+let clockTimer;
+let auditTimer;
+let vehicleLoading = false;
 
-let commandCodes = new Map();
-let demos = [];
-let socket = null;
-let dashboardInitialized = false;
-
-
-// ==========================================================
-// INTERFAZ DE AUTENTICACIÃ“N
-// ==========================================================
-
-function showLogin() {
-  $("login-screen").hidden = false;
-  $("dashboard").hidden = true;
-
-  $("login-password").value = "";
-  $("login-error").hidden = true;
-  $("login-submit").disabled = false;
-  $("login-submit").textContent = "INICIAR SESIÃ“N";
-
-  if (socket) {
-    socket.disconnect();
-    socket = null;
+function confirmMovement(event) {
+  if (!selection || Number(event?.vehiculo_id) !== selection.vehicle.id_vehiculo) return false;
+  const confirmed = event.tipo_evento === "movimiento_individual" && event.estado === "ejecutado"
+    && typeof event.id_orden === "string" && event.id_orden !== "" && typeof event.comando === "string";
+  if (confirmed) {
+    selection.movements = rememberMovement(selection.movements, event, selection.seen);
+    monitor.renderMovements(selection.movements);
   }
+  return confirmed;
 }
 
-
-function showDashboard(user) {
-  $("login-screen").hidden = true;
-  $("dashboard").hidden = false;
-
-  $("user-name").textContent =
-    `${user.nombre || ""} ${user.apellidos || ""}`.trim() ||
-    user.correo;
-
-  $("user-role").textContent =
-    Array.isArray(user.roles) && user.roles.length
-      ? user.roles.join(" / ")
-      : "USUARIO";
-
-  if (!dashboardInitialized) {
-    dashboardInitialized = true;
-    initDashboard();
-  }
-}
-
-
-async function handleLogin(event) {
-  event.preventDefault();
-
-  const correo = $("login-email").value.trim();
-  const password = $("login-password").value;
-
-  const button = $("login-submit");
-  const error = $("login-error");
-
-  error.hidden = true;
-  button.disabled = true;
-  button.textContent = "AUTENTICANDO...";
-
-  try {
-    await api.login(correo, password);
-
-    const user = await api.getCurrentUser();
-
-    showDashboard(user);
-
-    $("login-form").reset();
-
-    toast("SesiÃ³n iniciada correctamente.");
-
-  } catch (err) {
-    error.textContent = err.message || "No fue posible iniciar sesiÃ³n.";
-    error.hidden = false;
-
-    button.disabled = false;
-    button.textContent = "INICIAR SESIÃ“N";
-  }
-}
-
-
-async function handleLogout() {
-  const button = $("logout-button");
-
-  button.disabled = true;
-  button.textContent = "CERRANDO...";
-
-  try {
-    await api.logout();
-    toast("SesiÃ³n cerrada correctamente.");
-  } catch (error) {
-    toast(`No se pudo confirmar el cierre de sesiÃ³n: ${error.message}`, "error");
-  } finally {
-    showLogin();
-  }
-}
-
-
-// ==========================================================
-// UTILIDADES
-// ==========================================================
-
-function setBusy(button, busy, label) {
-  button.disabled = busy;
-
-  if (busy) {
-    button.dataset.originalLabel = button.textContent;
-    button.textContent = "PROCESANDO...";
-  } else if (button.dataset.originalLabel) {
-    button.textContent = button.dataset.originalLabel;
-    delete button.dataset.originalLabel;
-  }
-
-  if (label) {
-    button.textContent = label;
-  }
-}
-
-
-// ==========================================================
-// COMANDOS
-// ==========================================================
-
-async function sendCommand(code, name) {
-  const buttons = [...document.querySelectorAll("[data-command]")];
-  const stop = code === 11;
-
-  if (stop) {
-    buttons.forEach((button) => button.disabled = true);
-  }
-
-  $("last-command").textContent = name;
-  $("command-feedback").textContent = `Enviando comando ${code}...`;
-
-  try {
-    const result = await api.move(CONFIG.VEHICLE_ID, code);
-
-    $("command-feedback").textContent =
-      result?.mensaje || `Comando ${code} enviado.`;
-
-    toast(result?.mensaje || `${name}: solicitud aceptada.`);
-
-  } catch (error) {
-    $("command-feedback").textContent = `Error: ${error.message}`;
-    toast(`No se pudo enviar ${name}: ${error.message}`, "error");
-
-  } finally {
-    if (stop) {
-      buttons.forEach((button) => button.disabled = false);
+function renderPickers(loading = false) {
+  for (const picker of pickers) {
+    picker.replaceChildren(new Option(loading ? "Consultando vehículos…" : "Selecciona un vehículo", ""));
+    for (const vehicle of session?.vehicles ?? []) {
+      picker.add(new Option(vehicle.nombre || `Vehículo ${vehicle.id_vehiculo}`, String(vehicle.id_vehiculo)));
     }
+    picker.value = selection ? String(selection.vehicle.id_vehiculo) : "";
+    picker.disabled = loading || !session?.vehicles.length;
   }
 }
 
-
-async function loadCommands() {
-  const rows = await api.commands(CONFIG.VEHICLE_ID);
-
-  if (!Array.isArray(rows)) {
-    throw new Error("El catÃ¡logo de comandos no devolviÃ³ una lista.");
+function renderAdminView() {
+  if (route === "administracion") {
+    renderAdministration(session?.user, adminSection, session?.vehiclesLoaded ? session.vehicles : null);
   }
-
-  commandCodes = new Map(
-    rows
-      .filter((row) => Number(row.activo) === 1)
-      .map((row) => [Number(row.codigo), row.nombre])
-  );
-
-  document.querySelectorAll("[data-command]").forEach((button) => {
-    const code = Number(button.dataset.command);
-
-    if (!commandCodes.has(code)) {
-      button.disabled = true;
-      button.title = "Comando no disponible en el catÃ¡logo activo";
-    } else {
-      button.disabled = false;
-      button.title = "";
-    }
-  });
 }
 
+function disconnectSocket(status = "idle") {
+  socket?.disconnect();
+  socket = null;
+  connectivity.setSocket(status);
+}
 
-// ==========================================================
-// DEMOS
-// ==========================================================
-
-async function loadDemos() {
-  demos = await api.demos(CONFIG.VEHICLE_ID);
-
-  if (!Array.isArray(demos)) {
-    throw new Error("El catÃ¡logo de demos no devolviÃ³ una lista.");
-  }
-
-  const select = $("demo-select");
-  select.replaceChildren();
-
-  const activeDemos = demos.filter(
-    (demo) => Number(demo.activo) === 1
-  );
-
-  if (!activeDemos.length) {
-    select.add(new Option("No hay demos activas", ""));
-    $("run-demo").disabled = true;
+function startSocket(context) {
+  if (context.vehicle.id_vehiculo !== CONFIG.VEHICLE_ID) {
+    disconnectSocket("unavailable");
     return;
   }
-
-  activeDemos.forEach((demo) => {
-    const option = new Option(
-      `${demo.nombre} â€” ID ${demo.id_demo}`,
-      String(demo.id_demo)
-    );
-
-    option.dataset.description = demo.descripcion || "";
-
-    select.add(option);
-  });
-
-  $("run-demo").disabled = false;
-
-  updateDemoDescription();
-}
-
-
-function updateDemoDescription() {
-  const option = $("demo-select").selectedOptions[0];
-
-  $("demo-description").textContent =
-    option?.dataset.description ||
-    "Selecciona una secuencia disponible.";
-}
-
-
-let activeDemoId = null;
-let demoEventVersion = 0;
-
-function setDemoStatus(label, stateClass, feedback) {
-  const status = $("demo-status");
-  if (!status) return;
-
-  status.textContent = label;
-
-  const root = status.parentElement?.parentElement;
-  if (root) {
-    root.className = "demo-status";
-    if (stateClass) root.classList.add(stateClass);
+  if (context.detail?.estado == null || !hasPermission(context.user, "vehiculos.monitorear", context.vehicle.id_empresa)) {
+    disconnectSocket();
+    return;
   }
+  if (socket) return;
 
-  if (feedback !== undefined && $("demo-feedback")) {
-    $("demo-feedback").textContent = feedback;
-  }
-}
-
-function handleDemoEvent(payload) {
-  if (!payload || typeof payload !== "object") return;
-  if (Number(payload.vehiculo_id) !== Number(CONFIG.VEHICLE_ID)) return;
-
-  const type = payload.tipo_evento;
-  const eventDemoId = Number(payload.demo_id);
-  const selectedDemoId = Number($("demo-select")?.value);
-
-  if (!Number.isFinite(eventDemoId)) return;
-
-  if (activeDemoId !== null) {
-    if (eventDemoId !== Number(activeDemoId)) return;
-  } else {
-    if (!selectedDemoId || eventDemoId !== selectedDemoId) return;
-  }
-
-  const knownEvents = [
-    "demo_inicio",
-    "demo_movimiento",
-    "demo_detener",
-    "demo_cancelada",
-    "demo_fin",
-    "demo_error"
-  ];
-
-  if (!knownEvents.includes(type)) return;
-
-  demoEventVersion++;
-
-  switch (type) {
-    case "demo_inicio":
-      setDemoStatus(
-        "EN EJECUCI?N",
-        "running",
-        `Demo ${eventDemoId} iniciada.`
-      );
-      break;
-
-    case "demo_movimiento":
-      setDemoStatus(
-        "MOVIMIENTO EN CURSO",
-        "running",
-        `Orden ${payload.orden ?? "?"}: ${payload.comando || payload.codigo || "Movimiento"}`
-      );
-      break;
-
-    case "demo_detener":
-      if (Number(payload.codigo) === 11 && payload.estado === "ejecutado") {
-        setDemoStatus(
-          "DETENCI?N CONFIRMADA",
-          "stopped",
-          "El veh?culo confirm? la ejecuci?n de DETENER."
-        );
-      } else {
-        setDemoStatus(
-          "DETENCI?N NO CONFIRMADA",
-          "unconfirmed",
-          "No se recibi? una confirmaci?n v?lida de DETENER."
-        );
-      }
-      break;
-
-    case "demo_cancelada":
-      if (payload.parada_confirmada === true) {
-        setDemoStatus(
-          "CANCELADA ? PARADA CONFIRMADA",
-          "stopped",
-          "La cancelaci?n termin? con parada confirmada."
-        );
-      } else {
-        setDemoStatus(
-          "CANCELADA ? PARADA NO CONFIRMADA",
-          "unconfirmed",
-          "La demo fue cancelada, pero no se confirm? la parada f?sica."
-        );
-      }
-      activeDemoId = null;
-      break;
-
-    case "demo_fin":
-      if (payload.parada_confirmada === true) {
-        setDemoStatus(
-          "FINALIZADA ? PARADA CONFIRMADA",
-          "stopped",
-          "La secuencia termin? y la parada fue confirmada."
-        );
-      } else {
-        setDemoStatus(
-          "FINALIZADA ? PARADA NO CONFIRMADA",
-          "unconfirmed",
-          "La secuencia termin? sin confirmar la parada f?sica."
-        );
-      }
-      activeDemoId = null;
-      break;
-
-    case "demo_error":
-      if (payload.parada_confirmada === true) {
-        setDemoStatus(
-          "ERROR ? VEH?CULO DETENIDO",
-          "error",
-          payload.error || "La demo present? un error; la parada fue confirmada."
-        );
-      } else {
-        setDemoStatus(
-          "ERROR ? PARADA NO CONFIRMADA",
-          "unconfirmed",
-          payload.error || "La demo present? un error y no se confirm? la parada."
-        );
-      }
-      activeDemoId = null;
-      break;
-  }
-}
-
-async function runDemo() {
-  const id = $("demo-select").value;
-  if (!id) return toast("Selecciona una demo.", "error");
-
-  const requestedDemoId = Number(id);
-  const eventVersionAtRequest = demoEventVersion;
-  const button = $("run-demo");
-
-  activeDemoId = requestedDemoId;
-
-  setDemoStatus(
-    "SOLICITANDO EJECUCI?N",
-    "running",
-    "Enviando solicitud al backend..."
-  );
-
-  setBusy(button, true);
-
-  try {
-    const result = await api.runDemo(id);
-
-    if (demoEventVersion === eventVersionAtRequest) {
-      setDemoStatus(
-        "SOLICITUD ACEPTADA ? ESPERANDO EVENTOS",
-        "running",
-        result?.mensaje || "Solicitud aceptada. Esperando confirmaci?n de ejecuci?n."
-      );
-    }
-
-    toast(result?.mensaje || "Solicitud de ejecuci?n enviada.");
-  } catch (error) {
-    if (activeDemoId === requestedDemoId) {
-      activeDemoId = null;
-      setDemoStatus("ERROR AL INICIAR", "error", `Error: ${error.message}`);
-    }
-
-    toast(`No se pudo iniciar la demo: ${error.message}`, "error");
-  } finally {
-    setBusy(button, false);
-  }
-}
-
-
-async function cancelDemo() {
-  const button = $("cancel-demo");
-  const demoIdAtCancel = activeDemoId;
-  const eventVersionAtRequest = demoEventVersion;
-
-  setBusy(button, true);
-
-  try {
-    const result = await api.cancelDemo(CONFIG.VEHICLE_ID);
-
-    if (demoEventVersion === eventVersionAtRequest) {
-      setDemoStatus(
-        "CANCELACI?N SOLICITADA",
-        "running",
-        result?.mensaje || "Solicitud enviada. Esperando confirmaci?n de parada."
-      );
-    }
-
-    toast(result?.mensaje || "Solicitud de cancelaci?n enviada.");
-  } catch (error) {
-    if (activeDemoId === demoIdAtCancel) {
-      setDemoStatus(
-        "ERROR AL SOLICITAR CANCELACI?N",
-        "error",
-        `No se pudo solicitar la cancelaci?n: ${error.message}`
-      );
-    }
-
-    toast(`No se pudo cancelar la demo: ${error.message}`, "error");
-  } finally {
-    setBusy(button, false);
-  }
-}
-
-
-// ==========================================================
-// WEBSOCKET
-// ==========================================================
-
-function initSocket() {
   socket = new VehicleSocket({
+    vehicleId: context.vehicle.id_vehiculo,
     getAccessToken: () => api.getWebSocketAccessToken(),
-
-    onStatus: (state) => {
-      const labels = {
-        connected: "Autenticado",
-        connecting: "Conectando...",
-        authenticating: "Autenticando...",
-        disconnected: "Desconectado",
-        unauthorized: "AutenticaciÃ³n rechazada",
-        error: "Error"
-      };
-
-      setIndicator(
-        "ws-indicator",
-        state === "connected"
-          ? "ok"
-          : state === "error" || state === "unauthorized"
-            ? "bad"
-            : "pending",
-        labels[state] || state
-      );
+    onStatus(status) {
+      if (selection !== context) return;
+      connectivity.setSocket(status);
+      if (status === "connected") reconcile();
     },
-
-    onMessage: (payload) => {
-      addEvent(payload);
-      handleDemoEvent(payload);
+    onMessage(event) {
+      if (selection !== context || !context.detail) return;
+      if (event.tipo_evento === "dispositivo_conectado" && event.conectado === true) connectivity.setDevice(true);
+      if (event.tipo_evento === "dispositivo_desconectado" && event.conectado === false) connectivity.setDevice(false);
+      const confirmed = confirmMovement(event);
+      control.onEvent(event);
+      if (event.tipo_evento !== "movimiento_individual" || confirmed) monitor.logEvent(event);
     }
   });
-
   socket.connect();
-
-  window.addEventListener(
-    "beforeunload",
-    () => socket?.disconnect(),
-    { once: true }
-  );
 }
 
-
-// ==========================================================
-// INICIALIZACIÃ“N DEL DASHBOARD
-// ==========================================================
-
-async function initDashboard() {
-  $("clock").textContent = new Date().toLocaleTimeString(
-    "es-MX",
-    { hour12: false }
-  );
-
-  setInterval(() => {
-    $("clock").textContent = new Date().toLocaleTimeString(
-      "es-MX",
-      { hour12: false }
-    );
-  }, 1000);
-
-
-  document.querySelectorAll("[data-command]").forEach((button) => {
-    button.addEventListener("click", () => {
-      sendCommand(
-        Number(button.dataset.command),
-        button.dataset.name
-      );
-    });
-  });
-
-
-  $("demo-select").addEventListener(
-    "change",
-    updateDemoDescription
-  );
-
-  $("run-demo").addEventListener("click", runDemo);
-  $("cancel-demo").addEventListener("click", cancelDemo);
-
-
-  $("clear-events").addEventListener("click", () => {
-    $("event-log").replaceChildren(
-      Object.assign(document.createElement("div"), {
-        className: "empty-log",
-        textContent: "Sin eventos recibidos todavÃ­a."
-      })
-    );
-  });
-
-
-  try {
-    const health = await api.health();
-
-    setIndicator("api-indicator", "ok", "Disponible");
-
-    const databaseConnected = health?.database === "conectado";
-
-    setIndicator(
-      "db-indicator",
-      databaseConnected ? "ok" : "bad",
-      databaseConnected ? "Conectado" : "Sin conexión"
-    );
-
-  } catch {
-    setIndicator("api-indicator", "bad", "Sin conexión");
-    setIndicator("db-indicator", "bad", "Sin conexión");
-  }
-  try {
-    await loadCommands();
-
-  } catch (error) {
-    toast(
-      `No se pudo cargar el catÃ¡logo: ${error.message}`,
-      "error"
-    );
-  }
-
-
-  try {
-    await loadDemos();
-
-  } catch (error) {
-    $("demo-select").replaceChildren(
-      new Option("Error al cargar demos", "")
-    );
-
-    toast(error.message, "error");
-  }
-
-
-  initSocket();
+function renderSelection(message = "") {
+  renderPickers(vehicleLoading);
+  monitor.clearEvents();
+  monitor.renderMovements([]);
+  monitor.renderStatus(selection, null, message);
+  control.setContext(selection, message);
 }
 
+function selectVehicle(id, message = "") {
+  const vehicle = session?.vehicles.find(row => row.id_vehiculo === id);
+  if (vehicle && selection?.vehicle.id_vehiculo === id) return;
+  selection?.controller.abort();
+  disconnectSocket();
+  selection = null;
+  if (vehicle) {
+    const controller = new AbortController();
+    selection = {
+      vehicle, controller, signal: controller.signal, user: session.user,
+      detail: null, movements: [], seen: new Set(), request: null
+    };
+  }
+  rememberVehicle(session?.user, null);
+  renderSelection(message);
+  if (selection) reconcile();
+}
 
-// ==========================================================
-// ARRANQUE DE LA APLICACIÃ“N
-// ==========================================================
+function onDenied(status) {
+  if (status === 401) {
+    authentication.endSession("Tu sesión expiró. Inicia sesión nuevamente.");
+  } else if (selection && session) {
+    session.vehicles = session.vehicles.filter(row => row.id_vehiculo !== selection.vehicle.id_vehiculo);
+    selectVehicle(null, "El servidor rechazó el acceso a la unidad.");
+    renderAdminView();
+  }
+}
 
-async function init() {
-
-  $("login-form").addEventListener("submit", handleLogin);
-
-  $("logout-button").addEventListener("click", handleLogout);
-
-  showLogin();
-
+async function reconcile() {
+  const context = selection;
+  if (!context || context.request) return;
+  const request = api.vehicle(context.vehicle.id_vehiculo, { signal: context.signal });
+  context.request = request;
+  monitor.renderStatus(context, context.detail, "", true);
   try {
-    const user = await api.restoreSession();
-
-    if (user) {
-      showDashboard(user);
+    const detail = await request;
+    if (selection !== context) return;
+    if (Number(detail?.id_vehiculo) !== context.vehicle.id_vehiculo) {
+      throw new Error("La API devolvió un detalle que no coincide con la unidad seleccionada.");
     }
-
+    if (Object.hasOwn(detail, "id_empresa") && detail.id_empresa !== context.vehicle.id_empresa) {
+      onDenied(403);
+      return;
+    }
+    context.detail = detail;
+    rememberVehicle(context.user, context.vehicle.id_vehiculo);
+    monitor.renderStatus(context, detail);
+    control.setContext(context);
+    startSocket(context);
   } catch (error) {
-    showLogin();
-
-    console.warn(
-      "No se pudo recuperar la sesiÃ³n:",
-      error.message
-    );
+    if (selection !== context || context.signal.aborted) return;
+    if ([401, 403, 404].includes(error.status)) {
+      onDenied(error.status);
+      return;
+    }
+    context.detail = null;
+    disconnectSocket();
+    const message = error.message || "No fue posible verificar el acceso a esta unidad.";
+    monitor.renderStatus(context, null, message);
+    control.setContext(context, message);
+  } finally {
+    context.request = null;
   }
 }
 
-init();
+async function loadVehicles(context) {
+  try {
+    context.vehicles = checkedVehicles(await api.vehicles({ signal: context.signal }));
+    if (session !== context) return;
+    context.vehiclesLoaded = true;
+    vehicleLoading = false;
+    const first = preferredVehicle(context.user, context.vehicles);
+    const empty = context.vehicles.length === 0 ? "La sesión no tiene vehículos activos disponibles." : "";
+    selectVehicle(first, empty);
+    renderAdminView();
+  } catch (error) {
+    if (session !== context) return;
+    vehicleLoading = false;
+    if (error.status === 401) {
+      onDenied(401);
+      return;
+    }
+    renderSelection(error.message || "No se pudo consultar la lista autorizada de vehículos.");
+  }
+}
 
+function signedIn(user) {
+  const controller = new AbortController();
+  session = { user, vehicles: [], controller, signal: controller.signal };
+  get("user-name").textContent = [user.nombre, user.apellidos].filter(Boolean).join(" ") || user.correo || "Usuario";
+  get("user-role").textContent = (user.roles ?? []).join(" · ") || "Sin rol informado";
+  get("login-screen").hidden = true;
+  get("dashboard").hidden = false;
+  vehicleLoading = true;
+  renderSelection("Consultando vehículos autorizados…");
+  renderAdminView();
+  connectivity.start();
+  monitor.tick();
+  clockTimer = setInterval(monitor.tick, 1000);
+  auditTimer = setInterval(reconcile, 30000);
+  loadVehicles(session);
+}
 
+function signedOut() {
+  rememberVehicle(session?.user, null);
+  session?.controller.abort();
+  session = null;
+  vehicleLoading = false;
+  selectVehicle(null);
+  connectivity.stop();
+  clearInterval(clockTimer);
+  clearInterval(auditTimer);
+  get("admin-content").replaceChildren();
+  get("user-name").textContent = "";
+  get("user-role").textContent = "";
+  get("dashboard").hidden = true;
+  get("login-screen").hidden = false;
+}
+
+for (const picker of pickers) {
+  picker.addEventListener("change", () => selectVehicle(Number(picker.value)));
+}
+
+startNavigation((nextRoute, section) => {
+  route = nextRoute;
+  adminSection = section;
+  renderAdminView();
+});
+
+const authentication = bindAuthentication(api, { signedIn, signedOut });
+authentication.restore();

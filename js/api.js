@@ -1,11 +1,10 @@
-
 import { CONFIG } from "./config.js";
 
 const REFRESH_KEY = "vehiculo_iot_refresh_token";
-
-let accessToken = null;
-let refreshPromise = null;
-
+let accessToken;
+let accessExpiresAt = 0;
+let generation = 0;
+let refreshing;
 
 class ApiError extends Error {
   constructor(message, status) {
@@ -15,291 +14,141 @@ class ApiError extends Error {
   }
 }
 
-
-// ==========================================================
-// PETICIÓN HTTP
-// ==========================================================
-
-async function sendRequest(path, options = {}) {
-  const controller = new AbortController();
-
-  const timeout = setTimeout(
-    () => controller.abort(),
-    CONFIG.REQUEST_TIMEOUT_MS
-  );
-
-  try {
-    const response = await fetch(`${CONFIG.API_BASE}${path}`, {
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...(options.headers || {})
-      },
-      signal: controller.signal
-    });
-
-    const raw = await response.text();
-
-    let data = null;
-
-    try {
-      data = raw ? JSON.parse(raw) : null;
-    } catch {
-      data = raw;
-    }
-
-    if (!response.ok) {
-      const detail =
-        data?.detail ||
-        data?.mensaje ||
-        `HTTP ${response.status}`;
-
-      throw new ApiError(detail, response.status);
-    }
-
-    return data;
-
-  } finally {
-    clearTimeout(timeout);
+async function sendRequest(path, { body, method, headers = {}, signal } = {}) {
+  const timeout = AbortSignal.timeout(CONFIG.REQUEST_TIMEOUT_MS);
+  const response = await fetch(`${CONFIG.API_BASE}${path}`, {
+    method,
+    headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "omit",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = typeof data?.detail === "string" && response.status < 500 ? data.detail : null;
+    throw new ApiError(detail || `La API respondió HTTP ${response.status}.`, response.status);
   }
+  return data;
 }
 
-
-// ==========================================================
-// ADMINISTRACIÓN DE TOKENS
-// ==========================================================
+function assertGeneration(expected) {
+  if (generation !== expected) throw new DOMException("Sesión anterior", "AbortError");
+}
 
 function saveTokens(data) {
   if (!data?.access_token || !data?.refresh_token) {
     throw new Error("La API no devolvió los tokens de sesión.");
   }
-
+  sessionStorage.setItem(REFRESH_KEY, data.refresh_token);
   accessToken = data.access_token;
-
-  sessionStorage.setItem(
-    REFRESH_KEY,
-    data.refresh_token
-  );
+  const seconds = Number(data.expires_in);
+  accessExpiresAt = Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000 : 0;
 }
 
-
 function clearSession() {
+  generation++;
   accessToken = null;
-
+  accessExpiresAt = 0;
   sessionStorage.removeItem(REFRESH_KEY);
 }
 
-
-// ==========================================================
-// RENOVACIÓN DE SESIÓN
-// ==========================================================
-
 async function refreshSession() {
-
-  // Evitar renovaciones simultáneas.
-  if (refreshPromise) {
-    return refreshPromise;
+  const expected = generation;
+  if (refreshing?.generation !== expected) {
+    const token = sessionStorage.getItem(REFRESH_KEY);
+    if (!token) throw new ApiError("Debes iniciar sesión.", 401);
+    refreshing = {
+      generation: expected,
+      promise: sendRequest("/api/v1/auth/refresh", {
+        method: "POST", body: { refresh_token: token }
+      })
+    };
   }
 
-  const refreshToken = sessionStorage.getItem(REFRESH_KEY);
-
-  if (!refreshToken) {
-    clearSession();
-    throw new Error("No existe una sesión para renovar.");
+  const request = refreshing;
+  try {
+    const data = await request.promise;
+    assertGeneration(expected);
+    saveTokens(data);
+    return accessToken;
+  } catch (error) {
+    if (generation === expected && error.status === 401) clearSession();
+    throw error;
+  } finally {
+    if (refreshing === request) refreshing = null;
   }
-
-  refreshPromise = (async () => {
-
-    try {
-      const data = await sendRequest(
-        "/api/v1/auth/refresh",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            refresh_token: refreshToken
-          })
-        }
-      );
-
-      // El backend rota ambos tokens.
-      saveTokens(data);
-
-      return data.access_token;
-
-    } catch (error) {
-      clearSession();
-      throw error;
-
-    } finally {
-      refreshPromise = null;
-    }
-
-  })();
-
-  return refreshPromise;
 }
 
-
-// ==========================================================
-// PETICIONES PROTEGIDAS
-// ==========================================================
-
-async function request(path, options = {}, authenticated = true) {
-
-  if (!authenticated) {
-    return sendRequest(path, options);
-  }
-
-  if (!accessToken) {
-    if (!sessionStorage.getItem(REFRESH_KEY)) {
-      throw new Error("Debes iniciar sesión.");
-    }
-
-    await refreshSession();
-  }
-
-  const execute = () => sendRequest(path, {
-    ...options,
-    headers: {
-      ...(options.headers || {}),
-      Authorization: `Bearer ${accessToken}`
-    }
+async function request(path, options = {}) {
+  const expected = generation;
+  const execute = token => sendRequest(path, {
+    ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` }
   });
+  options.signal?.throwIfAborted();
+  const token = accessToken ?? await refreshSession();
+  assertGeneration(expected);
+  options.signal?.throwIfAborted();
 
   try {
-    return await execute();
-
+    return await execute(token);
   } catch (error) {
-
-    if (error.status !== 401) {
-      throw error;
-    }
-
-    // Renovar una sola vez y reintentar.
-    await refreshSession();
-
-    return execute();
+    if (error.status !== 401) throw error;
+    assertGeneration(expected);
+    options.signal?.throwIfAborted();
+    const next = accessToken && accessToken !== token ? accessToken : await refreshSession();
+    assertGeneration(expected);
+    options.signal?.throwIfAborted();
+    return execute(next);
   }
 }
 
-
-// ==========================================================
-// AUTENTICACIÓN
-// ==========================================================
+function forCompany(options, companyId) {
+  return { ...options, headers: companyId == null ? {} : { "X-Empresa-ID": String(companyId) } };
+}
 
 async function login(correo, password) {
-
-  const data = await request(
-    "/api/v1/auth/login",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        correo,
-        password
-      })
-    },
-    false
-  );
-
-  saveTokens(data);
-
-  return data;
+  clearSession();
+  const expected = generation;
+  const result = await sendRequest("/api/v1/auth/login", { method: "POST", body: { correo, password } });
+  assertGeneration(expected);
+  saveTokens(result);
 }
-
-
-async function getCurrentUser() {
-  return request("/api/v1/auth/me");
-}
-
-
-async function restoreSession() {
-
-  if (!sessionStorage.getItem(REFRESH_KEY)) {
-    clearSession();
-    return null;
-  }
-
-  await refreshSession();
-
-  return getCurrentUser();
-}
-
 
 async function logout() {
-
-  const refreshToken = sessionStorage.getItem(REFRESH_KEY);
-
-  try {
-
-    if (refreshToken) {
-      await sendRequest(
-        "/api/v1/auth/logout",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            refresh_token: refreshToken
-          })
-        }
-      );
-    }
-
-  } finally {
-    clearSession();
-  }
+  const pending = refreshing?.generation === generation ? refreshing.promise : null;
+  const previous = sessionStorage.getItem(REFRESH_KEY);
+  clearSession();
+  const rotated = await pending?.catch(() => null);
+  const token = rotated?.refresh_token ?? previous;
+  if (token) await sendRequest("/api/v1/auth/logout", { method: "POST", body: { refresh_token: token } });
 }
 
-
-// ==========================================================
-// API DEL VEHÍCULO
-// ==========================================================
+const getCurrentUser = () => request("/api/v1/auth/me");
 
 export const api = {
-
-  // Autenticación
   login,
-  getCurrentUser,
-  restoreSession,
   logout,
-
-  // Estado general
-  health: () => request("/health", {}, false),
-
-  // Comandos
-  commands: (vehicleId) =>
-    request(`/api/v1/comandos/vehiculo/${vehicleId}`),
-
-  // DEMOS
-  demos: (vehicleId) =>
-    request(`/api/v1/demos/vehiculo/${vehicleId}`),
-
-  // Movimiento individual
-  move: (vehicleId, command) =>
-    request(
-      `/api/v1/estado/vehiculos/${vehicleId}/movimiento`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          comando: Number(command),
-          origen: "Frontend"
-        })
-      }
-    ),
-
-  // Ejecutar DEMO
-  runDemo: (demoId) =>
-    request(
-      `/api/v1/demos/${demoId}/ejecutar`,
-      {
-        method: "POST"
-      }
-    ),
-
-  // Cancelar DEMO
-  cancelDemo: (vehicleId) =>
-    request(
-      `/api/v1/demos/vehiculo/${vehicleId}/cancelar`,
-      {
-        method: "POST"
-      }
-    )
+  getCurrentUser,
+  async restoreSession() {
+    if (!sessionStorage.getItem(REFRESH_KEY)) return null;
+    await refreshSession();
+    return getCurrentUser();
+  },
+  getWebSocketAccessToken() {
+    return accessToken && accessExpiresAt > Date.now() + 5000 ? accessToken : refreshSession();
+  },
+  health: options => sendRequest("/health", options),
+  vehicles: options => request("/api/v1/vehiculos", options),
+  vehicle: (vehicleId, options) => request(`/api/v1/vehiculos/${vehicleId}`, options),
+  move: (vehicleId, command, companyId, options) => request(
+    `/api/v1/estado/vehiculos/${vehicleId}/movimiento`, forCompany({
+      ...options, method: "POST", body: { comando: command, origen: "Frontend" }
+    }, companyId)
+  ),
+  runDemo: (demoId, companyId, options) => request(
+    `/api/v1/demos/${demoId}/ejecutar`, forCompany({ ...options, method: "POST" }, companyId)
+  ),
+  cancelDemo: (vehicleId, companyId, options) => request(
+    `/api/v1/demos/vehiculo/${vehicleId}/cancelar`, forCompany({ ...options, method: "POST" }, companyId)
+  )
 };

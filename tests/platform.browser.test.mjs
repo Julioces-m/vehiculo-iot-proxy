@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import WebSocket from "ws";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const browserBinary = [
+  process.env.IOT_BROWSER,
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "/usr/bin/chromium", "/usr/bin/google-chrome"
+].find(path => path && existsSync(path));
+
+function installFixtures() {
+  const list = [
+    { id_vehiculo: 1, id_empresa: 8, nombre: "Unidad de prueba A", activo: 1 },
+    { id_vehiculo: 2, id_empresa: 8, nombre: "Unidad de prueba B", activo: 1 }
+  ];
+  const companyPermissions = ["vehiculos.ver", "vehiculos.controlar", "vehiculos.monitorear", "demos.ver", "demos.ejecutar"];
+  const user = {
+    id_usuario: 42, nombre: "Operadora", apellidos: "de prueba", roles: ["USUARIO"],
+    permisos_globales: [], permisos_por_empresa: { 8: companyPermissions }
+  };
+  const commands = {
+    1: [{ codigo: 1, nombre: "AVANZAR", activo: 1 }, { codigo: 11, nombre: "DETENER", activo: 1 }],
+    2: [{ codigo: 2, nombre: "RETROCEDER", activo: 1 }]
+  };
+  const tokens = { access_token: "token-local", refresh_token: "refresh-local", expires_in: 300 };
+  const mock = window.mock = {
+    calls: [], sockets: [], status: {}, admin: false, withoutAck: false,
+    deny: [], held: {}, aborted: [], failures: [], deviceConnected: true,
+    emit(data) {
+      for (const socket of this.sockets) {
+        if (socket.readyState === 1) socket.onmessage?.({ data: JSON.stringify(data) });
+      }
+    }
+  };
+  window.fetch = async (url, options = {}) => {
+    const path = new URL(url).pathname;
+    const method = options.method ?? "GET";
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    mock.calls.push({ path, method, body, headers: options.headers });
+    const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+    if (mock.failures.includes(path)) throw new TypeError("Fallo local simulado");
+    if (mock.status[path]) return json({ detail: "Servicio simulado no disponible" }, mock.status[path]);
+    if (path === "/health") return json({ status: "ok", database: "conectado" });
+    if (path === "/api/v1/auth/login" || path === "/api/v1/auth/refresh") return json(tokens);
+    if (path === "/api/v1/auth/me") return json(mock.admin ? { ...user, roles: ["ADMIN_EMPRESA"] } : user);
+    if (path === "/api/v1/auth/logout") return json({ mensaje: "Sesión cerrada" });
+    if (path === "/api/v1/vehiculos") return json(list.filter(row => !mock.deny.includes(row.id_vehiculo)));
+    const detail = path.match(/^\/api\/v1\/vehiculos\/(\d+)$/);
+    if (detail) {
+      const id = Number(detail[1]);
+      if (mock.held[id]) {
+        await new Promise((resolve, reject) => {
+          mock.held[id] = resolve;
+          options.signal?.addEventListener("abort", () => {
+            mock.aborted.push(id);
+            reject(options.signal.reason);
+          }, { once: true });
+        });
+      }
+      if (mock.deny.includes(id)) return json({ detail: "Unidad no autorizada" }, 403);
+      return json({
+        ...list.find(row => row.id_vehiculo === id), comandos: commands[id],
+        demos: id === 1 ? [{ id_demo: 90, nombre: "Secuencia de prueba", activo: 1 }] : [],
+        estado: { conectado: 1, id_comando: 99 }
+      });
+    }
+    const movement = path.match(/^\/api\/v1\/estado\/vehiculos\/(\d+)\/movimiento$/);
+    if (movement && method === "POST") {
+      return json({
+        status: "ok",
+        data: mock.withoutAck ? { codigo: body.comando } : {
+          tipo_evento: "movimiento_individual", vehiculo_id: Number(movement[1]), estado: "ejecutado",
+          comando: body.comando === 11 ? "DETENER" : "AVANZAR", codigo: body.comando,
+          id_orden: "orden-rest-" + mock.calls.length, timestamp: new Date().toISOString()
+        }
+      });
+    }
+    if (path === "/api/v1/demos/90/ejecutar") return json({ status: "en_proceso", mensaje: "Solicitud aceptada" });
+    if (path === "/api/v1/demos/vehiculo/1/cancelar") return json({ status: "cancelada", mensaje: "Solicitud aceptada" });
+    return json({ detail: "Ruta inesperada en las pruebas" }, 404);
+  };
+  window.WebSocket = class FixtureSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 0;
+      this.frames = [];
+      mock.sockets.push(this);
+      queueMicrotask(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1;
+        this.onopen?.();
+      });
+    }
+    send(data) {
+      this.frames.push(JSON.parse(data).tipo_evento);
+      queueMicrotask(() => {
+        mock.emit({ tipo_evento: "autenticacion_exitosa", rol_conexion: "panel", vehiculo_id: 1 });
+        if (mock.deviceConnected) mock.emit({ tipo_evento: "dispositivo_conectado", vehiculo_id: 1, conectado: true });
+      });
+    }
+    close(code = 1000) {
+      this.readyState = 3;
+      queueMicrotask(() => this.onclose?.({ code }));
+    }
+  };
+}
+
+async function until(check, message, timeout = 7000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const value = await check();
+    if (value) return value;
+    await delay(35);
+  }
+  throw new Error(message);
+}
+
+async function staticServer(t) {
+  const mime = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml" };
+  const server = createServer(async (request, response) => {
+    const pathname = new URL(request.url, "http://localhost").pathname;
+    const path = pathname === "/" ? "index.html" : pathname.slice(1);
+    if (!/^(index\.html|(?:css|js|assets)\/[a-z0-9/.-]+\.(?:js|css|svg))$/i.test(path) || path.includes("..")) {
+      response.writeHead(404).end();
+      return;
+    }
+    try {
+      const content = await readFile(join(root, path));
+      response.writeHead(200, {
+        "Content-Type": mime[path.split(".").at(-1)] + "; charset=utf-8",
+        "Content-Security-Policy": "default-src 'self'; connect-src 'none'"
+      }).end(content);
+    } catch {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  return "http://127.0.0.1:" + server.address().port + "/";
+}
+
+async function browserSession(t, folder) {
+  const profile = join(folder, "edge-profile");
+  const browser = spawn(browserBinary, [
+    "--headless=new", "--disable-gpu", "--disable-background-networking", "--no-first-run",
+    "--no-default-browser-check", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"
+  ], { windowsHide: true, stdio: ["ignore", "ignore", "ignore"] });
+  let spawnError;
+  browser.on("error", error => { spawnError = error; });
+  t.after(() => browser.kill());
+  const portFile = join(profile, "DevToolsActivePort");
+  const port = await until(async () => {
+    if (spawnError) throw spawnError;
+    if (browser.exitCode !== null) throw new Error("El navegador terminó con código " + browser.exitCode);
+    return (await readFile(portFile, "utf8").catch(() => "")).split("\n")[0];
+  }, "El navegador no habilitó DevTools.");
+  const pages = await (await fetch("http://127.0.0.1:" + port.trim() + "/json/list", {
+    signal: AbortSignal.timeout(6000)
+  })).json();
+  const ws = new WebSocket(pages.find(page => page.type === "page").webSocketDebuggerUrl, { handshakeTimeout: 6000 });
+  await new Promise((resolve, reject) => {
+    ws.once("open", resolve);
+    ws.once("error", reject);
+  });
+  t.after(() => ws.close());
+  let counter = 0;
+  const pending = new Map();
+  ws.on("message", data => {
+    const message = JSON.parse(data);
+    const operation = pending.get(message.id);
+    if (!operation) return;
+    pending.delete(message.id);
+    clearTimeout(operation.timeout);
+    if (message.error) operation.reject(new Error(message.error.message));
+    else operation.resolve(message.result);
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++counter;
+    const timeout = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("DevTools no respondió a " + method));
+    }, 12000);
+    pending.set(id, { resolve, reject, timeout });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+
+  async function js(expression) {
+    const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result.value;
+  }
+
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: "(" + installFixtures.toString() + ")()" });
+  return {
+    send, js,
+    wait: (expression, message = expression) => until(() => js(expression), message),
+    async capture(name) {
+      const result = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      await writeFile(join(folder, name + ".png"), Buffer.from(result.data, "base64"));
+    },
+    async viewport(width, height, mobile = false) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height, mobile, deviceScaleFactor: 1 });
+    }
+  };
+}
+
+const currentView = "document.querySelector('[data-view]:not([hidden])')?.dataset.view";
+const movements = "mock.calls.filter(call => call.path.endsWith('/movimiento')).length";
+const openSockets = "mock.sockets.filter(socket => socket.readyState === 1).length";
+const detailOne = "mock.calls.filter(call => call.path === '/api/v1/vehiculos/1').length";
+const visible = "document.querySelector('#dashboard')?.hidden === false";
+
+async function login(page, admin = false) {
+  await page.js(`(() => {
+    mock.admin = ${admin};
+    document.querySelector('#login-email').value = 'prueba@example.test';
+    document.querySelector('#login-password').value = 'local';
+    document.querySelector('#login-form').requestSubmit();
+  })()`);
+  await page.wait(visible);
+  await page.wait("!document.querySelector('#control-vehicle').disabled");
+}
+
+test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 }, async t => {
+  assert.ok(browserBinary, "Configura IOT_BROWSER con la ruta a Edge o Chromium.");
+  const folder = await mkdtemp(join(tmpdir(), "vehiculo-iot-capturas-"));
+  const url = await staticServer(t);
+  const page = await browserSession(t, folder);
+  const { js, wait, send } = page;
+  const choose = id => js(`(() => {
+    const picker = document.querySelector('#control-vehicle');
+    picker.value = '${id}';
+    picker.dispatchEvent(new Event('change'));
+  })()`);
+  const navigate = async hash => {
+    await js("location.hash = " + JSON.stringify(hash));
+    await wait("location.hash === " + JSON.stringify(hash));
+  };
+
+  await t.test("Acceso directo, navegación y botones anterior/siguiente", async () => {
+    await page.viewport(1365, 1000);
+    await send("Page.navigate", { url: url + "#/monitoreo" });
+    await wait("document.readyState === 'complete' && Boolean(document.querySelector('#login-form'))");
+    await login(page);
+    assert.equal(await js(currentView), "monitoreo");
+    await navigate("#/control");
+    await wait(currentView + " === 'control'");
+    await navigate("#/administracion");
+    await wait(currentView + " === 'administracion'");
+    await js("history.back()");
+    await wait(currentView + " === 'control'");
+    await js("history.forward()");
+    await wait(currentView + " === 'administracion'");
+    assert.match(await js("document.querySelector('#admin-content').textContent"), /no tiene acceso/);
+    assert.equal(await js(movements), 0);
+    assert.equal(await js(openSockets), 0);
+  });
+
+  await t.test("Selección compartida, un solo WSS y separación de las prácticas", async () => {
+    await navigate("#/control");
+    await choose(1);
+    await wait(openSockets + " === 1");
+    await wait(detailOne + " >= 2");
+    assert.equal(await js("document.querySelector('#ws-indicator b').textContent"), "Autenticado");
+    assert.deepEqual(await js("mock.sockets[0].frames"), ["autenticacion_panel"]);
+    await navigate("#/monitoreo");
+    await wait(currentView + " === 'monitoreo'");
+    assert.equal(await js("document.querySelector('#monitor-vehicle').value"), "1");
+    assert.equal(await js("document.querySelector('#confirmed-command').textContent"), "Sin confirmación");
+    assert.equal(await js("document.querySelector('#device-indicator b').textContent"), "Conectado");
+    assert.equal(await js("document.querySelector('[data-view=monitoreo] [data-command]')"), null);
+    assert.equal(await js("document.querySelector('[data-view=control] #event-log')"), null);
+    assert.equal(await js("mock.sockets.length"), 1);
+    assert.equal(await js(movements), 0);
+  });
+
+  await t.test("Confirmaciones, deduplicación, máximo diez y reconciliación al reconectar", async () => {
+    await js(`mock.emit({ tipo_evento: 'movimiento_individual', vehiculo_id: 1, comando: 'No confirmado' })`);
+    assert.equal(await js("document.querySelector('#confirmed-command').textContent"), "Sin confirmación");
+    await js(`(() => {
+      for (let i = 0; i < 11; i++) mock.emit({
+        tipo_evento: 'movimiento_individual', estado: 'ejecutado', vehiculo_id: 1,
+        id_orden: 'prueba-' + i, comando: 'Movimiento de prueba ' + i,
+        timestamp: new Date(Date.UTC(2026, 11, 1, 12, i)).toISOString()
+      });
+      mock.emit({ tipo_evento: 'movimiento_individual', estado: 'ejecutado', vehiculo_id: 1,
+        id_orden: 'prueba-0', comando: 'Duplicado', timestamp: '2026-12-01T14:01:00Z' });
+      mock.emit({ tipo_evento: 'movimiento_individual', estado: 'ejecutado', vehiculo_id: 2,
+        id_orden: 'otra-unidad', comando: 'Otra unidad', timestamp: '2026-12-01T14:00:00Z' });
+    })()`);
+    assert.equal(await js("document.querySelectorAll('#movement-history tr').length"), 10);
+    assert.equal(await js("document.querySelector('#confirmed-command').textContent"), "Movimiento de prueba 10");
+    assert.equal(await js("document.querySelector('#event-log').textContent.includes('Duplicado')"), false);
+    await page.capture("escritorio-monitoreo");
+    const reads = await js(detailOne);
+    await js("mock.sockets[0].close(1011)");
+    await wait("mock.sockets.length === 2 && " + openSockets + " === 1");
+    await wait(detailOne + " > " + reads);
+    assert.equal(await js("mock.calls.some(call => call.path.includes('/historial/'))"), false);
+  });
+
+  await t.test("Control y demos mediante fixtures, sin habilitar comandos fuera del catálogo", async () => {
+    await navigate("#/control");
+    await wait(currentView + " === 'control'");
+    assert.equal(await js("document.querySelectorAll('[data-command]').length"), 11);
+    await page.capture("escritorio-control");
+    await js("mock.withoutAck = true; document.querySelector('[data-command=\"1\"]').click()");
+    await wait("document.querySelector('#command-accepted').textContent === 'AVANZAR'");
+    assert.equal(await js("document.querySelector('#command-reported').textContent"), "Sin confirmación");
+    await js("mock.withoutAck = false; document.querySelector('#stop-button').click()");
+    await wait("document.querySelector('#command-reported').textContent === 'DETENER'");
+    assert.equal(await js("document.querySelector('[data-command=\"3\"]').disabled"), true);
+    assert.equal(await js(movements), 2);
+    assert.equal(await js("mock.calls.find(call => call.path.endsWith('/movimiento')).headers['X-Empresa-ID']"), "8");
+
+    await js("document.querySelector('#run-demo').click()");
+    await wait("document.querySelector('#demo-status').textContent === 'Solicitud aceptada'");
+    await js("document.querySelector('#cancel-demo').click()");
+    await wait("document.querySelector('#demo-feedback').textContent === 'Esperando eventos del dispositivo.'");
+    await js(`mock.emit({ tipo_evento: 'demo_cancelada', vehiculo_id: 1, demo_id: 90, parada_confirmada: true })`);
+    assert.match(await js("document.querySelector('#demo-feedback').textContent"), /Parada confirmada/);
+    assert.equal(await js("mock.calls.filter(call => call.path.endsWith('/ejecutar')).length"), 1);
+    assert.equal(await js("mock.calls.filter(call => call.path.endsWith('/cancelar')).length"), 1);
+  });
+
+  await t.test("Recarga, cancelación de consultas anteriores y revocación del vehículo", async () => {
+    await navigate("#/monitoreo");
+    await send("Page.reload");
+    await wait(visible + " && performance.getEntriesByType('navigation')[0]?.type === 'reload'"
+      + " && document.querySelector('#monitor-vehicle').value === '1'");
+    await wait(openSockets + " === 1");
+    await wait(detailOne + " >= 2");
+    await js("mock.held[2] = true");
+    await choose(2);
+    await wait("typeof mock.held[2] === 'function'");
+    await choose(1);
+    await wait("mock.aborted.includes(2) && " + openSockets + " === 1");
+    assert.equal(await js("document.querySelector('#monitor-vehicle').value"), "1");
+    await wait("!document.querySelector('#refresh-monitor').disabled");
+    await js("mock.deny.push(1); document.querySelector('#refresh-monitor').click()");
+    await wait("document.querySelector('#monitor-vehicle').value === '' && " + openSockets + " === 0");
+    assert.equal(await js("sessionStorage.getItem('vehiculo-iot-selection:42')"), null);
+    assert.equal(await js(movements), 0);
+  });
+
+  await t.test("Logout, reingreso sin recarga, servicios no disponibles y móvil", async () => {
+    await js("document.querySelector('#logout-button').click()");
+    await wait("!document.querySelector('#login-submit').disabled && document.querySelector('#dashboard').hidden");
+    await js("mock.deny = []");
+    await login(page, true);
+    await choose(1);
+    await wait(openSockets + " === 1");
+    assert.equal(await js("document.querySelector('#stop-button').disabled"), true);
+    await wait("!document.querySelector('#refresh-monitor').disabled");
+    await js("mock.status['/api/v1/vehiculos/1'] = 503; document.querySelector('#refresh-monitor').click()");
+    await wait("document.querySelector('#monitor-sync').textContent.includes('503')");
+    assert.equal(await js(openSockets), 0);
+    assert.equal(await js("document.querySelector('#api-indicator b').textContent"), "Disponible");
+
+    await navigate("#/administracion");
+    await wait("document.querySelector('#admin-content').textContent.includes('Unidades activas visibles')");
+    await page.capture("escritorio-administracion");
+    await page.viewport(390, 880, true);
+    await wait("!document.querySelector('#admin-sidebar').open");
+    await js("document.querySelector('#admin-sidebar summary').click()");
+    assert.equal(await js("document.querySelectorAll('#admin-navigation a').length"), 12);
+    await page.capture("movil-sidebar");
+    await js("document.querySelector('a[href=\"#/administracion/asignaciones\"]').click()");
+    await wait("document.querySelector('#admin-section-title').textContent === 'Asignaciones'");
+    assert.match(await js("document.querySelector('#admin-content').textContent"), /Pendiente de integración autorizada/);
+    assert.ok(await js("document.documentElement.scrollWidth <= innerWidth"));
+    await page.capture("movil-administracion");
+
+    await navigate("#/monitoreo");
+    await wait(currentView + " === 'monitoreo'");
+    assert.ok(await js("document.documentElement.scrollWidth <= innerWidth"));
+    await page.capture("movil-monitoreo");
+
+    assert.equal(await js(movements), 0);
+    assert.equal(await js("mock.calls.filter(call => call.path === '/api/v1/auth/logout').length"), 1);
+    assert.equal(await js("mock.calls.some(call => call.path.startsWith('/api/v1/modelos'))"), false);
+  });
+
+  await t.test("Fallo de API deja RDS sin verificar y las rutas profundas conservan la sesión", async () => {
+    await send("Page.navigate", { url: url + "?directo=control#/control" });
+    await wait(visible + " && location.search === '?directo=control' && " + currentView + " === 'control'");
+    await send("Page.navigate", { url: url + "?directo=administracion#/administracion/modelos" });
+    await wait(visible + " && document.querySelector('#admin-section-title')?.textContent === 'Modelos comerciales'");
+    assert.equal(await js(movements), 0);
+    await js("document.querySelector('#logout-button').click()");
+    await wait("!document.querySelector('#login-submit').disabled && document.querySelector('#dashboard').hidden");
+    await js("mock.failures.push('/health')");
+    await login(page);
+    await navigate("#/monitoreo");
+    await wait("document.querySelector('#api-indicator b').textContent === 'Sin respuesta'");
+    assert.equal(await js("document.querySelector('#db-indicator b').textContent"), "Sin verificar");
+    assert.equal(await js(movements), 0);
+  });
+
+  console.log("Capturas con servicios de prueba: " + folder);
+});

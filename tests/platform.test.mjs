@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "../js/state.js";
+import { VehicleSocket } from "../js/websocket.js";
+
+test("La selección guardada se filtra por identidad y vehículos activos autorizados", () => {
+  const values = new Map();
+  globalThis.sessionStorage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key)
+  };
+  const user = { id_usuario: 34 };
+  const other = { id_usuario: 35 };
+  const vehicles = checkedVehicles([
+    { id_vehiculo: 11, activo: 1 },
+    { id_vehiculo: 12, activo: 1 },
+    { id_vehiculo: 12, activo: 1 },
+    { id_vehiculo: 13, activo: 0 }
+  ]);
+  rememberVehicle(user, 12);
+  assert.equal(preferredVehicle(user, vehicles), 12);
+  assert.equal(preferredVehicle(other, vehicles), null);
+  assert.equal(preferredVehicle(user, [vehicles[0]]), 11);
+  rememberVehicle(user, null);
+  assert.equal(preferredVehicle(user, vehicles), null);
+});
+
+test("Los permisos empresariales se evalúan solo en la empresa de la unidad", () => {
+  const user = {
+    permisos_globales: ["vehiculos.ver"],
+    permisos_por_empresa: { 8: ["vehiculos.controlar"] }
+  };
+  assert.equal(hasPermission(user, "vehiculos.ver", 19), true);
+  assert.equal(hasPermission(user, "vehiculos.controlar", 8), true);
+  assert.equal(hasPermission(user, "vehiculos.controlar", 19), false);
+});
+
+test("El historial descarta órdenes no confirmadas, demos y duplicados y conserva diez", () => {
+  const seen = new Set();
+  const event = {
+    tipo_evento: "movimiento_individual", estado: "ejecutado", id_orden: "orden", comando: "DETENER"
+  };
+  let rows = rememberMovement([], { ...event, estado: "solicitado" }, seen);
+  rows = rememberMovement(rows, { ...event, tipo_evento: "demo_movimiento" }, seen);
+  assert.equal(rows.length, 0);
+  for (let i = 0; i < 15; i++) {
+    rows = rememberMovement(rows, { ...event, id_orden: String(i), timestamp: new Date(i * 1000).toISOString() }, seen);
+  }
+  assert.equal(rows.length, 10);
+  assert.equal(rows[0].id_orden, "14");
+  assert.equal(rows[9].id_orden, "5");
+  assert.equal(rememberMovement(rows, { ...event, id_orden: "1" }, seen), rows);
+});
+
+test("Invalidar una conexión pendiente impide abrir el socket del vehículo anterior", async () => {
+  let createCount = 0;
+  const OriginalSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class { constructor() { createCount++; } };
+  try {
+    let provideToken;
+    const socket = new VehicleSocket({
+      vehicleId: 1, getAccessToken: () => new Promise(resolve => { provideToken = resolve; }),
+      onStatus() {}, onMessage() {}
+    });
+    const pending = socket.connect();
+    socket.disconnect();
+    provideToken("token-del-entorno-de-prueba");
+    await pending;
+    assert.equal(createCount, 0);
+  } finally {
+    globalThis.WebSocket = OriginalSocket;
+  }
+});

@@ -1,53 +1,38 @@
-# Vehículo IoT — Panel industrial
+# Vehículo IoT · Panel industrial
 
-Frontend estático modular para GitHub Pages. Vercel se utiliza como entrada HTTPS para las rutas REST.
+Plataforma integrada de las prácticas 4.1 Control, 4.2 Monitoreo y 4.3 Administración. El frontend es estático y las rutas hash funcionan desde GitHub Pages.
 
-## Estructura
+## Desarrollo local
 
-- `index.html`: estructura del panel.
-- `css/styles.css`: tema industrial negro/grafito/amarillo.
-- `js/config.js`: configuración del vehículo y URL de Vercel.
-- `js/api.js`: cliente REST con timeout.
-- `js/websocket.js`: cliente WSS con reconexión exponencial.
-- `js/ui.js`: indicadores, notificaciones y registro de eventos.
-- `js/main.js`: integración de controles, catálogo y demos.
-- `vercel.json`: rewrites REST de Vercel hacia FastAPI.
+Desde la raíz del repositorio:
 
-## Antes de publicar
+```powershell
+python -m http.server 8080 --bind 127.0.0.1
+```
 
-1. Despliega este proyecto en Vercel para activar los rewrites REST.
-2. Copia el dominio asignado por Vercel.
-3. Edita `js/config.js` y reemplaza `https://REEMPLAZA-ESTO.vercel.app` por el dominio real.
-4. Publica el contenido del frontend en GitHub Pages.
-5. Verifica que EC2 permita tráfico entrante desde el proxy y que CORS/origin estén configurados de forma segura.
+- [Control](http://127.0.0.1:8080/#/control)
+- [Monitoreo](http://127.0.0.1:8080/#/monitoreo)
+- [Administración](http://127.0.0.1:8080/#/administracion)
 
-## Contratos REST utilizados
+La ejecución normal usa el backend configurado en `js/config.js`. Para validar el panel sin conexión al backend ni al vehículo, ejecuta las pruebas del navegador:
 
-- `GET /health`
-- `GET /api/v1/comandos/vehiculo/1`
-- `GET /api/v1/demos/vehiculo/1`
-- `POST /api/v1/estado/vehiculos/1/movimiento` con `{"comando": <codigo>, "origen": "Frontend"}`
-- `POST /api/v1/demos/{demo_id}/ejecutar`
-- `POST /api/v1/demos/vehiculo/1/cancelar`
+```powershell
+node --test tests/platform.test.mjs tests/platform.browser.test.mjs
+```
 
-Códigos de comando recibidos del catálogo real: 1 avanzar, 2 retroceder, 3 izquierda, 4 derecha, 5 subir brazo, 6 bajar brazo, 7 abrir pala, 8 cerrar pala, 9 luz, 10 sonido, 11 detener.
+Se necesita Node.js 24 y Edge o Chromium. Si el navegador está en otra ruta, define `IOT_BROWSER` con su ejecutable. La prueba inicia un servidor local, reemplaza REST y WebSocket por datos de prueba en un perfil temporal y escribe las capturas en la carpeta temporal que informa en su salida. El servidor de pruebas deniega conexiones a servicios externos.
 
-## WebSocket — pendiente de puente WSS
+## Contratos e integración
 
-El frontend espera `wss://TU-DOMINIO-VERCEL/api/ws/vehiculos/1`. El WebSocket upstream confirmado por el proyecto es `wss://52.202.106.94/ws/vehiculos/1`.
+- **Control.** El listado autenticado y el detalle de `/api/v1/vehiculos` determinan la unidad, el catálogo y los permisos visibles de la sesión. Comandos, ejecución y cancelación de demos usan las rutas REST existentes. El panel distingue solicitud, aceptación y confirmación. La cruceta utiliza clics. El joystick continuo y la prioridad de parada en el backend quedan pendientes.
+- **Monitoreo.** El estado se consulta por REST con el detalle autorizado de la unidad. La lista de hasta diez movimientos se construye con confirmaciones individuales de esta sesión. El historial persistente requiere autorización por recurso en el backend. El puente WSS configurado solo encamina la unidad 1. Las demás unidades pueden consultar el estado REST.
+- **Administración.** El dashboard y las unidades reutilizan el listado autenticado en modo de lectura. Las demás secciones muestran su estado de integración y no envían escrituras.
+- **Conectividad.** Los indicadores distinguen API, MySQL y la sesión WSS del navegador. El dispositivo se muestra por eventos de presencia del canal autenticado. La versión desplegada, los certificados y la configuración efectiva se verifican por separado.
 
-Los rewrites REST de `vercel.json` conservan el prefijo `/api` y reenvían `/health` por separado. El rewrite HTTP de `vercel.json` **no configura por sí solo un puente WebSocket**. Para habilitar WSS se necesita desplegar una función/relay WebSocket compatible con el runtime y plan de Vercel, o configurar TLS/WSS directamente en el servidor FastAPI. Hasta entonces, el indicador WebSocket permanecerá desconectado y no se debe considerar que el puente está operativo.
+## Organización
 
-## Indicadores
-
-- API AWS: se comprueba mediante `GET /health`.
-- WebSocket: se comprueba mediante el estado real de la conexión del navegador.
-- RDS: se muestra “Sin verificar”. El endpoint `/health` no prueba por sí solo el estado de RDS y no se inventa una verificación.
-
-## Seguridad y operación
-
-- El frontend no contiene credenciales ni se conecta directamente a RDS.
-- HTTPS del navegador a Vercel no cifra automáticamente el tramo Vercel→EC2, que en esta configuración utiliza HTTP.
-- No publiques el servicio de control sin autenticación/autorización, validación de origen y reglas de red adecuadas.
-- DETENER envía el código 11. No sustituye la cancelación de una demo.
-- No se ha inferido telemetría de estado físico a partir de eventos WebSocket; solo se muestran los mensajes recibidos.
+- `js/main.js`, `state.js`, `navigation.js` y `authentication.js` coordinan rutas, sesión y unidad seleccionada.
+- `js/api.js` y `websocket.js` contienen clientes REST y WSS.
+- `js/control.js`, `monitoring.js`, `administration.js` y `connectivity.js` separan las vistas y su estado.
+- `index.html` y `css/styles.css` conservan el tema industrial y cargan Bootstrap 5.3.9 localmente desde `assets/`.
+- `vercel.json` define los rewrites REST. `api/ws.ts` implementa el puente WebSocket.

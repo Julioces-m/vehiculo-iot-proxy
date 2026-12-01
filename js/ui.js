@@ -15,6 +15,14 @@ export function toast(message, type = "ok") {
 }
 export function addEvent(payload) {
   const log = document.getElementById("event-log");
+  const labels = {
+    autenticacion_exitosa: "Panel autenticado", conexion_inicial: "Estado inicial recibido",
+    dispositivo_conectado: "Dispositivo conectado", dispositivo_desconectado: "Dispositivo desconectado",
+    movimiento_individual: "Movimiento individual", demo_inicio: "Inicio de demo",
+    demo_movimiento: "Paso de demo", demo_detener: "Detención de demo",
+    demo_cancelada: "Demo cancelada", demo_fin: "Demo finalizada", demo_error: "Error de demo"
+  };
+  if (!Object.hasOwn(labels, payload?.tipo_evento)) return;
   log.querySelector(".empty-log")?.remove();
   const item = document.createElement("div");
   item.className = "event-item";
@@ -24,10 +32,12 @@ export function addEvent(payload) {
   const body = document.createElement("div");
   body.className = "event-body";
   const title = document.createElement("strong");
-  title.textContent = payload?.tipo_evento || "MENSAJE WEBSOCKET";
+  title.textContent = labels[payload.tipo_evento];
   const detail = document.createElement("p");
-  detail.textContent = typeof payload === "string" ? payload : JSON.stringify(payload);
-  body.append(title, detail);
+  detail.textContent = typeof payload.comando === "string" ? payload.comando : "";
+  body.append(title);
+  if (detail.textContent) body.append(detail);
   item.append(time, body);
   log.prepend(item);
+  if (log.childElementCount > 50) log.lastElementChild.remove();
 }

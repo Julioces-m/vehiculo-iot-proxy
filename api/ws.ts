@@ -140,7 +140,8 @@ wss.on("connection", (client) => {
     console.log("[WS] FastAPI desconectado:", code);
 
     if (!closed) {
-      closeBoth(1011, "Backend desconectado");
+      if (code === 1008) closeBoth(1008, "Acceso rechazado por el backend");
+      else closeBoth(1011, "Backend desconectado");
     }
   });
 });

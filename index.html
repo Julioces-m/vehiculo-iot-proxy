@@ -1,6 +1,6 @@
 
 <!doctype html>
-<html lang="es">
+<html lang="es" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,26 +8,15 @@
   <meta name="description" content="Panel industrial de control para vehículo IoT.">
   <title>VEHÍCULO IoT | Control industrial</title>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./assets/bootstrap.min.css">
   <link rel="stylesheet" href="./css/styles.css">
 </head>
 <body>
-
-  <!-- ==========================================
-       INICIO DE SESIÓN
-       ========================================== -->
-
-  <section id="login-screen" class="auth-screen">
+  <section class="auth-screen" id="login-screen" aria-labelledby="login-title">
     <div class="auth-card">
-
-      <div class="auth-heading">
-        <p class="eyebrow">SISTEMA DE ACCESO / AUTENTICACIÓN</p>
-        <h1>VEHÍCULO <span>IoT</span></h1>
-        <p>
-          Ingresa tus credenciales para acceder al centro
-          de operaciones y control remoto.
-        </p>
-      </div>
-
+      <div class="brand-mark" aria-hidden="true">VX</div>
+      <h1 id="login-title">Vehículo IoT</h1>
+      <p class="auth-subtitle">Inicia sesión para acceder al panel industrial.</p>
       <form id="login-form">
 
         <label class="auth-field">
@@ -70,111 +59,44 @@
         ></p>
 
       </form>
-
-      <div class="auth-footer">
-        VEHÍCULO IoT · INDUSTRIAL CONTROL SYSTEM
-      </div>
-
     </div>
   </section>
 
-
-  <!-- ==========================================
-       DASHBOARD
-       ========================================== -->
-
   <div class="app-shell" id="dashboard" hidden>
-
     <header class="topbar">
-
-      <a class="brand" href="./" aria-label="Inicio">
-        <span class="brand-mark">VI</span>
-        <span>
-          <strong>VEHÍCULO IoT</strong>
-          <small>INDUSTRIAL CONTROL SYSTEM</small>
-        </span>
+      <a class="brand" href="#/control">
+        <span class="brand-mark" aria-hidden="true">VX</span>
+        <span><strong>VEHÍCULO IoT</strong><small>PANEL INDUSTRIAL</small></span>
       </a>
-
-      <div class="header-meta">
-
-        <span class="vehicle-tag">
-          <span class="dot dot-yellow"></span>
-          UNIDAD 01
-        </span>
-
-        <span class="live-clock" id="clock">--:--:--</span>
-
-        <div class="session-user">
-          <div class="session-user-info">
-            <strong id="user-name">Usuario</strong>
-            <small id="user-role">OPERADOR</small>
-          </div>
-
-          <button
-            type="button"
-            id="logout-button"
-            class="logout-button"
-          >
-            CERRAR SESIÓN
-          </button>
-        </div>
-
+      <div class="session-meta">
+        <div class="session-user-info"><strong id="user-name"></strong><small id="user-role"></small></div>
+        <button class="logout-button" type="button" id="logout-button">Cerrar sesión</button>
       </div>
     </header>
 
+    <nav class="nav platform-nav" aria-label="Prácticas">
+      <a class="nav-link" href="#/control" data-route="control"><small>Práctica 4.1</small>Control</a>
+      <a class="nav-link" href="#/monitoreo" data-route="monitoreo"><small>Práctica 4.2</small>Monitoreo</a>
+      <a class="nav-link" href="#/administracion" data-route="administracion"><small>Práctica 4.3</small>Administración</a>
+    </nav>
 
     <main>
-
-      <section class="hero-row">
-
-        <div>
-          <p class="eyebrow">
-            CENTRO DE OPERACIONES / CONTROL REMOTO
-          </p>
-
-          <h1>Panel de <span>operación</span></h1>
-
-          <p class="subheading">
-            Control y supervisión del vehículo IoT en tiempo real.
-          </p>
+      <section class="practice" data-view="control" aria-labelledby="control-title" hidden>
+        <div class="practice-heading">
+          <h1 id="control-title">Control del vehículo</h1>
+          <div class="vehicle-picker">
+            <label class="form-label" for="control-vehicle">Vehículo autorizado</label>
+            <select class="form-select" id="control-vehicle" data-vehicle-picker disabled></select>
+          </div>
         </div>
-
-        <div class="connection-strip" aria-live="polite">
-
-          <div class="connection" id="ws-indicator">
-            <i class="status-dot"></i>
-            <span>WEBSOCKET</span>
-            <b>Sin conectar</b>
-          </div>
-
-          <div class="connection" id="api-indicator">
-            <i class="status-dot"></i>
-            <span>API AWS</span>
-            <b>Sin verificar</b>
-          </div>
-
-          <div class="connection" id="db-indicator">
-            <i class="status-dot"></i>
-            <span>RDS</span>
-            <b>Sin verificar</b>
-          </div>
-
-        </div>
-      </section>
-
-
-      <section class="main-grid">
-
-        <!-- MOVILIDAD -->
-
-        <article class="panel control-panel">
+        <p id="control-access" class="view-notice" role="status"></p>
+        <div class="main-grid">
+          <article class="panel control-panel">
 
           <div class="panel-heading">
             <div>
-              <p class="eyebrow">01 / MOVILIDAD</p>
               <h2>Control de desplazamiento</h2>
             </div>
-            <span class="panel-code">CTRL-01</span>
           </div>
 
           <div class="drive-layout">
@@ -182,7 +104,7 @@
             <div class="dpad" aria-label="Controles de desplazamiento">
 
               <button class="control-key key-forward"
-                data-command="1"
+                disabled data-command="1"
                 data-name="AVANZAR"
                 aria-label="Avanzar">
                 <span>▲</span>
@@ -190,7 +112,7 @@
               </button>
 
               <button class="control-key key-left"
-                data-command="3"
+                disabled data-command="3"
                 data-name="GIRAR_IZQUIERDA"
                 aria-label="Girar a la izquierda">
                 <span>◀</span>
@@ -199,7 +121,7 @@
 
               <button class="control-key key-stop"
                 id="stop-button"
-                data-command="11"
+                disabled data-command="11"
                 data-name="DETENER"
                 aria-label="Detener vehículo">
                 <span>■</span>
@@ -207,7 +129,7 @@
               </button>
 
               <button class="control-key key-right"
-                data-command="4"
+                disabled data-command="4"
                 data-name="GIRAR_DERECHA"
                 aria-label="Girar a la derecha">
                 <span>▶</span>
@@ -215,7 +137,7 @@
               </button>
 
               <button class="control-key key-back"
-                data-command="2"
+                disabled data-command="2"
                 data-name="RETROCEDER"
                 aria-label="Retroceder">
                 <span>▼</span>
@@ -224,25 +146,14 @@
 
             </div>
 
-            <div class="drive-readout">
-
-              <span class="readout-label">ÚLTIMA ORDEN</span>
-
-              <strong id="last-command">NINGUNA</strong>
-
-              <span class="readout-line"></span>
-
-              <span class="readout-label">RESPUESTA API</span>
-
-              <p id="command-feedback" class="muted" role="status">
-                Esperando una acción del operador.
-              </p>
-
-              <p class="microcopy">
-                Los controles envían órdenes al backend.
-                Mantén el botón DETENER accesible durante la operación.
-              </p>
-
+            <div class="drive-readout" aria-live="polite">
+              <dl class="order-readout">
+                <div><dt>Solicitado</dt><dd id="command-requested">—</dd></div>
+                <div><dt>Aceptado por la API</dt><dd id="command-accepted">—</dd></div>
+                <div><dt>Reportado por el dispositivo</dt><dd id="command-reported">—</dd></div>
+              </dl>
+              <p id="command-feedback" class="muted" role="status"></p>
+              <p class="microcopy">Cruceta por clic. Joystick continuo pendiente.</p>
             </div>
 
           </div>
@@ -255,44 +166,38 @@
 
           <div class="panel-heading">
             <div>
-              <p class="eyebrow">02 / IMPLEMENTOS</p>
               <h2>Brazo y pala</h2>
             </div>
-            <span class="panel-code">AUX-02</span>
           </div>
 
           <div class="tool-grid">
 
             <button class="tool-button"
-              data-command="5"
+              disabled data-command="5"
               data-name="SUBIR_BRAZO">
               <span class="tool-icon">↟</span>
               <strong>Subir brazo</strong>
-              <small>CMD 05</small>
             </button>
 
             <button class="tool-button"
-              data-command="6"
+              disabled data-command="6"
               data-name="BAJAR_BRAZO">
               <span class="tool-icon">↡</span>
               <strong>Bajar brazo</strong>
-              <small>CMD 06</small>
             </button>
 
             <button class="tool-button"
-              data-command="7"
+              disabled data-command="7"
               data-name="ABRIR_PALA">
               <span class="tool-icon">⇤</span>
               <strong>Abrir pala</strong>
-              <small>CMD 07</small>
             </button>
 
             <button class="tool-button"
-              data-command="8"
+              disabled data-command="8"
               data-name="CERRAR_PALA">
               <span class="tool-icon">⇥</span>
               <strong>Cerrar pala</strong>
-              <small>CMD 08</small>
             </button>
 
           </div>
@@ -300,25 +205,23 @@
           <div class="accessory-row">
 
             <button class="accessory-button"
-              data-command="9"
+              disabled data-command="9"
               data-name="LUZ">
               <span class="accessory-symbol">◉</span>
               <span>
                 <strong>Luz</strong>
                 <small>LED / CMD 09</small>
               </span>
-              <span class="accessory-action">ENVIAR</span>
             </button>
 
             <button class="accessory-button"
-              data-command="10"
+              disabled data-command="10"
               data-name="SONIDO">
               <span class="accessory-symbol">♫</span>
               <span>
                 <strong>Sonido</strong>
                 <small>BUZZER / CMD 10</small>
               </span>
-              <span class="accessory-action">ENVIAR</span>
             </button>
 
           </div>
@@ -331,10 +234,8 @@
 
           <div class="panel-heading">
             <div>
-              <p class="eyebrow">03 / AUTOMATIZACIÓN</p>
               <h2>Secuencias DEMO</h2>
             </div>
-            <span class="panel-code">AUTO-03</span>
           </div>
 
           <label class="field-label" for="demo-select">
@@ -342,10 +243,10 @@
           </label>
 
           <div class="select-wrap">
-            <select id="demo-select">
-              <option value="">Cargando demos...</option>
+            <select id="demo-select" class="form-select" disabled>
+              <option value="">Sin secuencias disponibles</option>
             </select>
-            <span>⌄</span>
+
           </div>
 
           <p id="demo-description" class="muted demo-description">
@@ -354,11 +255,11 @@
 
           <div class="demo-actions">
 
-            <button class="button button-primary" id="run-demo">
+            <button class="button button-primary" id="run-demo" disabled>
               ▶ EJECUTAR DEMO
             </button>
 
-            <button class="button button-danger-outline" id="cancel-demo">
+            <button class="button button-danger-outline" id="cancel-demo" disabled>
               ■ CANCELAR DEMO
             </button>
 
@@ -377,41 +278,69 @@
           </p>
 
         </article>
-
-
-        <!-- EVENTOS -->
-
-        <article class="panel event-panel">
-
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">04 / TELEMETRÍA</p>
-              <h2>Eventos WebSocket</h2>
-            </div>
-            <span class="panel-code">LOG-04</span>
-          </div>
-
-          <div class="event-toolbar">
-            <span>FLUJO EN VIVO</span>
-            <button id="clear-events" class="text-button">
-              LIMPIAR
-            </button>
-          </div>
-
-          <div id="event-log" class="event-log" aria-live="polite">
-            <div class="empty-log">
-              Sin eventos recibidos todavía.
-            </div>
-          </div>
-
-        </article>
-
+        </div>
       </section>
 
+      <section class="practice" data-view="monitoreo" aria-labelledby="monitor-title" hidden>
+        <div class="practice-heading">
+          <div><h1 id="monitor-title">Monitoreo del vehículo</h1><time id="clock" class="live-clock"></time></div>
+          <div class="vehicle-picker">
+            <label class="form-label" for="monitor-vehicle">Vehículo autorizado</label>
+            <select class="form-select" id="monitor-vehicle" data-vehicle-picker disabled></select>
+          </div>
+        </div>
+        <div class="connection-strip" aria-label="Diagnóstico de conectividad" aria-live="polite">
+          <div class="connection" id="api-indicator"><i class="status-dot"></i><span>API AWS</span><b>Sin verificar</b></div>
+          <div class="connection" id="ws-indicator"><i class="status-dot"></i><span>WSS DEL NAVEGADOR</span><b>Sin conectar</b></div>
+          <div class="connection" id="db-indicator"><i class="status-dot"></i><span>RDS</span><b>Sin verificar</b></div>
+          <div class="connection" id="device-indicator"><i class="status-dot"></i><span>DISPOSITIVO</span><b>Sin verificar</b></div>
+        </div>
+        <p id="monitor-sync" class="view-notice" role="status"></p>
+        <div class="main-grid">
+          <article class="panel">
+            <h2>Último movimiento confirmado</h2>
+            <strong class="movement-value" id="confirmed-command">Sin confirmación</strong>
+            <p class="muted" id="confirmed-time"></p>
+          </article>
+          <article class="panel">
+            <h2>Estado del vehículo</h2>
+            <p id="vehicle-status" class="status-readout">Sin vehículo seleccionado</p>
+            <button class="button button-secondary" id="refresh-monitor" type="button" disabled>Actualizar estado REST</button>
+          </article>
+          <article class="panel">
+            <h2>Historial de movimientos individuales</h2>
+            <p class="muted">Hasta diez confirmaciones de esta sesión. El historial persistente está pendiente de autorización por vehículo.</p>
+            <div class="table-responsive">
+              <table class="table table-sm movement-table">
+                <caption class="visually-hidden">Movimientos individuales confirmados de esta sesión</caption>
+                <thead><tr><th scope="col">Movimiento</th><th scope="col">Fecha y hora</th></tr></thead>
+                <tbody id="movement-history"></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="panel event-panel">
+            <div class="event-toolbar">
+              <h2>Eventos WebSocket</h2>
+              <button id="clear-events" class="button button-secondary" type="button">Limpiar</button>
+            </div>
+            <div id="event-log" class="event-log" role="log" aria-label="Eventos WebSocket"></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="practice" data-view="administracion" aria-labelledby="admin-title" hidden>
+        <div class="practice-heading"><h1 id="admin-title">Administración</h1></div>
+        <div class="admin-layout">
+          <details class="panel admin-sidebar" id="admin-sidebar" open>
+            <summary>Secciones de administración</summary>
+            <nav class="nav" id="admin-navigation" aria-label="Secciones de administración"></nav>
+          </details>
+          <section class="panel admin-content" id="admin-content" aria-labelledby="admin-section-title"></section>
+        </div>
+      </section>
     </main>
 
-
-    <footer>
+<footer>
       <span>
         VEHÍCULO IoT <b>•</b> INTERFAZ DE CONTROL
       </span>
@@ -420,15 +349,8 @@
         DESARROLLADO POR <strong>Julio César Meneses</strong>
       </span>
     </footer>
-
   </div>
-
-
-  <!-- NOTIFICACIONES -->
-
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-
   <script type="module" src="./js/main.js"></script>
-
 </body>
 </html>

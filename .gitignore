@@ -8,6 +8,10 @@ node_modules/
 
 # Configuración local de Vercel
 .vercel/
+backups/
+*.backup_rds*
+*.pem
+*.key
 
 # Archivos generados
 dist/
