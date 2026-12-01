@@ -14,6 +14,7 @@ export class VehicleSocket {
     this.handshakeTimer = null;
     this.connectionAttempt = 0;
     this.authenticated = false;
+    this.rejectedToken = null;
   }
 
   async connect() {
@@ -41,10 +42,15 @@ export class VehicleSocket {
         throw new Error("No se obtuvo un token de acceso.");
       }
 
-      const url =
-        `${CONFIG.API_BASE.replace(/^http/, "ws")}${CONFIG.WS_PATH}`;
+      if (token === this.rejectedToken) {
+        this.onStatus("unauthorized");
+        return;
+      }
+      const url = new URL(CONFIG.WS_PATH, CONFIG.API_BASE);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.searchParams.set("vehiculo_id", String(this.vehicleId));
 
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url.href);
       this.socket = ws;
       this.handshakeTimer = setTimeout(() => {
         if (this.socket === ws && !this.authenticated) ws.close();
@@ -83,6 +89,7 @@ export class VehicleSocket {
           }
 
           this.authenticated = true;
+          this.rejectedToken = null;
           clearTimeout(this.handshakeTimer);
           this.retry = 0;
           this.onStatus("connected");
@@ -102,6 +109,7 @@ export class VehicleSocket {
       ws.onclose = (event) => {
         if (attempt !== this.connectionAttempt) return;
 
+        const wasAuthenticated = this.authenticated;
         clearTimeout(this.handshakeTimer);
         this.authenticated = false;
         this.socket = null;
@@ -111,7 +119,9 @@ export class VehicleSocket {
         // 1008: el backend rechazó la autenticación o autorización.
         // No se reintenta indefinidamente con la misma sesión.
         if (event.code === 1008) {
+          this.rejectedToken = token;
           this.onStatus("unauthorized");
+          if (wasAuthenticated) this.connect();
           return;
         }
 

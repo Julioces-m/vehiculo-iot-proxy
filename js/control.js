@@ -144,8 +144,10 @@ export function createControl(api, { confirmMovement, onDenied }) {
         ? await api.runDemo(demo.id_demo, company(), { signal: context.signal })
         : await api.cancelDemo(context.vehicle.id_vehiculo, company(), { signal: context.signal });
       if (context.signal.aborted || demoVersion !== expected || demoAction !== action) return;
-      const accepted = response?.status === (action === "run" ? "en_proceso" : "cancelada");
-      setDemoStatus(accepted ? "Solicitud aceptada" : "Respuesta no reconocida", "running",
+      const accepted = action === "run" ? response?.status === "en_proceso"
+        : ["cancelacion_solicitada", "cancelada"].includes(response?.status);
+      setDemoStatus(accepted ? action === "run" ? "Solicitud aceptada" : "Cancelación solicitada"
+        : "Respuesta no reconocida", "running",
         accepted ? "Esperando eventos del dispositivo." : "La API no confirmó que aceptó la solicitud.");
       if (!accepted && action === "run") demoInProgress = previousDemo;
     } catch (error) {
@@ -170,6 +172,13 @@ export function createControl(api, { confirmMovement, onDenied }) {
     const id = Number(event.demo_id);
     if (!Number.isSafeInteger(id) || id <= 0 || (demoInProgress != null && id !== demoInProgress)) return;
     if (id !== demoInProgress && !demoCatalog().some(row => Number(row.id_demo) === id)) return;
+    if (type === "demo_detener" && event.estado === "enviada") {
+      if (id === demoInProgress) {
+        demoVersion++;
+        setDemoStatus("Orden DETENER enviada", "running", "Esperando confirmación del dispositivo.");
+      }
+      return;
+    }
 
     demoVersion++;
     if (type === "demo_inicio" || type === "demo_movimiento") {

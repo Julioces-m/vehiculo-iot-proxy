@@ -1,6 +1,5 @@
 import { api } from "./api.js";
 import { bindAuthentication } from "./authentication.js";
-import { CONFIG } from "./config.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";
 import { createControl } from "./control.js";
@@ -11,7 +10,7 @@ import { VehicleSocket } from "./websocket.js";
 
 const get = id => document.getElementById(id);
 const pickers = [...document.querySelectorAll("[data-vehicle-picker]")];
-const connectivity = createConnectivity(api);
+const connectivity = createConnectivity(api, updateHistoryScope);
 const renderAdministration = createAdministration();
 const monitor = createMonitoring({ refresh: () => reconcile() });
 const control = createControl(api, { confirmMovement, onDenied });
@@ -23,6 +22,7 @@ let socket;
 let clockTimer;
 let auditTimer;
 let vehicleLoading = false;
+let historyScope = null;
 
 function confirmMovement(event) {
   if (!selection || Number(event?.vehiculo_id) !== selection.vehicle.id_vehiculo) return false;
@@ -59,10 +59,6 @@ function disconnectSocket(status = "idle") {
 }
 
 function startSocket(context) {
-  if (context.vehicle.id_vehiculo !== CONFIG.VEHICLE_ID) {
-    disconnectSocket("unavailable");
-    return;
-  }
   if (context.detail?.estado == null || !hasPermission(context.user, "vehiculos.monitorear", context.vehicle.id_empresa)) {
     disconnectSocket();
     return;
@@ -89,10 +85,34 @@ function startSocket(context) {
   socket.connect();
 }
 
+function updateHistoryScope(scope) {
+  if (historyScope === scope) return;
+  historyScope = scope;
+  if (selection?.detail) loadHistory(selection);
+}
+
+async function loadHistory(context) {
+  const label = get("history-scope");
+  label.textContent = "Hasta diez confirmaciones de esta sesión. Historial persistente pendiente.";
+  if (historyScope !== "proceso" || context.detail?.estado == null || context.historyPending) return;
+  context.historyPending = true;
+  try {
+    const rows = await api.history(context.vehicle.id_vehiculo, context.vehicle.id_empresa, { signal: context.signal });
+    if (context !== selection || historyScope !== "proceso") return;
+    for (const event of rows) confirmMovement(event);
+    label.textContent = "Hasta diez confirmaciones recientes. El historial REST cubre el proceso actual del servidor.";
+  } catch (error) {
+    if (context === selection && error.status === 401) onDenied(401);
+  } finally {
+    context.historyPending = false;
+  }
+}
+
 function renderSelection(message = "") {
   renderPickers(vehicleLoading);
   monitor.clearEvents();
   monitor.renderMovements([]);
+  get("history-scope").textContent = "Hasta diez confirmaciones de esta sesión. Historial persistente pendiente.";
   monitor.renderStatus(selection, null, message);
   control.setContext(selection, message);
 }
@@ -146,6 +166,7 @@ async function reconcile() {
     monitor.renderStatus(context, detail);
     control.setContext(context);
     startSocket(context);
+    loadHistory(context);
   } catch (error) {
     if (selection !== context || context.signal.aborted) return;
     if ([401, 403, 404].includes(error.status)) {
@@ -204,6 +225,7 @@ function signedOut() {
   rememberVehicle(session?.user, null);
   session?.controller.abort();
   session = null;
+  historyScope = null;
   vehicleLoading = false;
   selectVehicle(null);
   connectivity.stop();
@@ -221,9 +243,11 @@ for (const picker of pickers) {
 }
 
 startNavigation((nextRoute, section) => {
+  const enteredMonitoring = route !== nextRoute && nextRoute === "monitoreo";
   route = nextRoute;
   adminSection = section;
   renderAdminView();
+  if (enteredMonitoring) reconcile();
 });
 
 const authentication = bindAuthentication(api, { signedIn, signedOut });

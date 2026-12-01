@@ -7,14 +7,15 @@ let generation = 0;
 let refreshing;
 
 class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, detail) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.detail = detail;
   }
 }
 
-async function sendRequest(path, { body, method, headers = {}, signal } = {}) {
+async function sendRequest(path, { body, method, headers = {}, signal, includeHeaders = false } = {}) {
   const timeout = AbortSignal.timeout(CONFIG.REQUEST_TIMEOUT_MS);
   const response = await fetch(`${CONFIG.API_BASE}${path}`, {
     method,
@@ -25,10 +26,14 @@ async function sendRequest(path, { body, method, headers = {}, signal } = {}) {
   });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = typeof data?.detail === "string" && response.status < 500 ? data.detail : null;
-    throw new ApiError(detail || `La API respondió HTTP ${response.status}.`, response.status);
+    const detail = data?.detail;
+    const message = typeof detail === "string" && response.status < 500 ? detail
+      : detail && typeof detail === "object" && ["sin_confirmacion", "sin_entrega", "desconectado", "interrumpido"].includes(detail.estado)
+        ? detail.orden_enviada ? "Orden enviada. La ejecución quedó sin confirmar." : "No se confirmó el envío de la orden."
+        : null;
+    throw new ApiError(message || `La API respondió HTTP ${response.status}.`, response.status, detail);
   }
-  return data;
+  return includeHeaders ? { data, headers: response.headers } : data;
 }
 
 function assertGeneration(expected) {
@@ -140,6 +145,15 @@ export const api = {
   health: options => sendRequest("/health", options),
   vehicles: options => request("/api/v1/vehiculos", options),
   vehicle: (vehicleId, options) => request(`/api/v1/vehiculos/${vehicleId}`, options),
+  async history(vehicleId, companyId, options) {
+    const { data, headers } = await request(`/api/v1/historial/vehiculos/${vehicleId}`, forCompany({
+      ...options, includeHeaders: true
+    }, companyId));
+    if (headers.get("X-Historial-Alcance") !== "proceso" || !Array.isArray(data)) {
+      throw new Error("Alcance del historial no verificado.");
+    }
+    return data;
+  },
   move: (vehicleId, command, companyId, options) => request(
     `/api/v1/estado/vehiculos/${vehicleId}/movimiento`, forCompany({
       ...options, method: "POST", body: { comando: command, origen: "Frontend" }

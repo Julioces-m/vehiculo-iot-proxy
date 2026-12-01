@@ -1,6 +1,6 @@
 import { setIndicator } from "./ui.js";
 
-export function createConnectivity(api) {
+export function createConnectivity(api, onHistoryScope) {
   let timer;
   let request;
 
@@ -16,10 +16,12 @@ export function createConnectivity(api) {
       const failed = health?.status === "error" && database === "desconectado";
       setIndicator("db-indicator", ready ? "ok" : failed ? "bad" : "pending",
         ready ? "Conectado" : failed ? "Desconectado" : "Sin verificar");
+      onHistoryScope(ready && health.historial_ack === "proceso" ? "proceso" : null);
     } catch {
       if (signal.aborted) return;
       setIndicator("api-indicator", "bad", "Sin respuesta");
       setIndicator("db-indicator", "pending", "Sin verificar");
+      onHistoryScope(null);
     }
   }
 

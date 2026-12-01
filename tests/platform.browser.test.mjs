@@ -36,6 +36,7 @@ function installFixtures() {
   const mock = window.mock = {
     calls: [], sockets: [], status: {}, admin: false, withoutAck: false,
     deny: [], held: {}, aborted: [], failures: [], deviceConnected: true,
+    historyScoped: false,
     emit(data) {
       for (const socket of this.sockets) {
         if (socket.readyState === 1) socket.onmessage?.({ data: JSON.stringify(data) });
@@ -50,11 +51,20 @@ function installFixtures() {
     const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
     if (mock.failures.includes(path)) throw new TypeError("Fallo local simulado");
     if (mock.status[path]) return json({ detail: "Servicio simulado no disponible" }, mock.status[path]);
-    if (path === "/health") return json({ status: "ok", database: "conectado" });
+    if (path === "/health") return json({ status: "ok", database: "conectado",
+      historial_ack: mock.historyScoped ? "proceso" : undefined });
     if (path === "/api/v1/auth/login" || path === "/api/v1/auth/refresh") return json(tokens);
     if (path === "/api/v1/auth/me") return json(mock.admin ? { ...user, roles: ["ADMIN_EMPRESA"] } : user);
     if (path === "/api/v1/auth/logout") return json({ mensaje: "Sesión cerrada" });
     if (path === "/api/v1/vehiculos") return json(list.filter(row => !mock.deny.includes(row.id_vehiculo)));
+    if (path.startsWith("/api/v1/historial/vehiculos/") && mock.historyScoped) {
+      const id = Number(path.split("/").at(-1));
+      return new Response(JSON.stringify([{
+        vehiculo_id: id, id_orden: "historial-" + id, estado: "ejecutado",
+        tipo_evento: "movimiento_individual", comando: "Recuperado " + id,
+        timestamp: "2026-12-01T12:00:00+00:00"
+      }]), { headers: { "Content-Type": "application/json", "X-Historial-Alcance": "proceso" } });
+    }
     const detail = path.match(/^\/api\/v1\/vehiculos\/(\d+)$/);
     if (detail) {
       const id = Number(detail[1]);
@@ -92,7 +102,8 @@ function installFixtures() {
   window.WebSocket = class FixtureSocket {
     static CONNECTING = 0;
     static OPEN = 1;
-    constructor() {
+    constructor(url) {
+      this.vehicleId = Number(new URL(url).searchParams.get("vehiculo_id") || 1);
       this.readyState = 0;
       this.frames = [];
       mock.sockets.push(this);
@@ -105,8 +116,10 @@ function installFixtures() {
     send(data) {
       this.frames.push(JSON.parse(data).tipo_evento);
       queueMicrotask(() => {
-        mock.emit({ tipo_evento: "autenticacion_exitosa", rol_conexion: "panel", vehiculo_id: 1 });
-        if (mock.deviceConnected) mock.emit({ tipo_evento: "dispositivo_conectado", vehiculo_id: 1, conectado: true });
+        this.onmessage?.({ data: JSON.stringify({ tipo_evento: "autenticacion_exitosa", rol_conexion: "panel", vehiculo_id: this.vehicleId }) });
+        if (mock.deviceConnected) this.onmessage?.({ data: JSON.stringify({
+          tipo_evento: "dispositivo_conectado", vehiculo_id: this.vehicleId, conectado: true
+        }) });
       });
     }
     close(code = 1000) {
@@ -409,6 +422,25 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await navigate("#/monitoreo");
     await wait("document.querySelector('#api-indicator b').textContent === 'Sin respuesta'");
     assert.equal(await js("document.querySelector('#db-indicator b').textContent"), "Sin verificar");
+    assert.equal(await js(movements), 0);
+  });
+
+  await t.test("Reconciliación protegida al entrar y al suscribir una segunda unidad", async () => {
+    await js("document.querySelector('#logout-button').click()");
+    await wait("!document.querySelector('#login-submit').disabled && document.querySelector('#dashboard').hidden");
+    await js("mock.failures = []; mock.historyScoped = true");
+    await login(page);
+    await navigate("#/control");
+    await choose(1);
+    await wait("document.querySelector('#confirmed-command').textContent === 'Recuperado 1'");
+    const reads = await js("mock.calls.filter(call => call.path.includes('/historial/')).length");
+    await navigate("#/monitoreo");
+    await wait("mock.calls.filter(call => call.path.includes('/historial/')).length > " + reads);
+    await choose(2);
+    await wait("document.querySelector('#confirmed-command').textContent === 'Recuperado 2'");
+    await wait("mock.sockets.at(-1).vehicleId === 2 && " + openSockets + " === 1");
+    await js("mock.emit({ tipo_evento: 'movimiento_individual', vehiculo_id: 1, estado: 'ejecutado', id_orden: 'tardio', comando: 'Otro vehículo' })");
+    assert.equal(await js("document.querySelector('#confirmed-command').textContent"), "Recuperado 2");
     assert.equal(await js(movements), 0);
   });
 
