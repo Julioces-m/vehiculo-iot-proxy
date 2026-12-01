@@ -24,7 +24,7 @@ Se necesita Node.js 24 y Edge o Chromium. Si el navegador está en otra ruta, de
 
 ## Contratos e integración
 
-- **Control.** El listado autenticado y el detalle de `/api/v1/vehiculos` determinan la unidad, el catálogo y los permisos visibles de la sesión. Comandos, ejecución y cancelación de demos usan las rutas REST existentes. Se muestran solicitud, aceptación, orden DETENER enviada y ACK cuando están disponibles. La cruceta utiliza clics. El joystick continuo y la verificación física de DETENER quedan pendientes.
+- **Control.** El listado autenticado y el detalle de `/api/v1/vehiculos` determinan la unidad, el catálogo y los permisos visibles de la sesión. Comandos, ejecución y cancelación de demos usan las rutas REST existentes. Se muestran solicitud, aceptación, orden DETENER enviada y ACK cuando están disponibles. La cruceta utiliza clics y el joystick admite ratón, táctil y teclado. La verificación física de DETENER queda pendiente.
 - **Monitoreo.** El detalle REST se consulta al seleccionar una unidad, entrar a Monitoreo y reconectar WSS. Si `/health` anuncia `historial_ack: "proceso"`, se consulta el historial autorizado y se valida `X-Historial-Alcance: proceso`. Ese historial cubre el proceso actual del servidor. El historial persistente depende de verificar en RDS la procedencia de los movimientos. Los datos REST y WSS se combinan por ID de orden y se limitan a diez confirmaciones.
 - **Administración.** El dashboard y las unidades reutilizan el listado autenticado en modo de lectura. Las demás secciones muestran su estado de integración y no envían escrituras.
 - **Conectividad.** Los indicadores distinguen API, MySQL y la sesión WSS del navegador. El dispositivo se muestra por eventos de presencia del canal autenticado. La versión desplegada, los certificados y la configuración efectiva se verifican por separado.
@@ -33,7 +33,7 @@ Se necesita Node.js 24 y Edge o Chromium. Si el navegador está en otra ruta, de
 
 - `js/main.js`, `state.js`, `navigation.js` y `authentication.js` coordinan rutas, sesión y unidad seleccionada.
 - `js/api.js` y `websocket.js` contienen clientes REST y WSS.
-- `js/control.js`, `monitoring.js`, `administration.js` y `connectivity.js` separan las vistas y su estado.
+- `js/control.js`, `monitoring.js`, `administration.js` y `connectivity.js` separan las vistas y su estado. `joystick-input.js` gestiona la interacción y `joystick-motion.js` serializa las órdenes y las transiciones de parada.
 - `index.html` y `css/styles.css` conservan el tema industrial y cargan Bootstrap 5.3.9 localmente desde `assets/`.
 - `vercel.json` define los rewrites REST. `api/ws.ts` implementa el puente WebSocket.
 
@@ -42,3 +42,11 @@ Se necesita Node.js 24 y Edge o Chromium. Si el navegador está en otra ruta, de
 El panel abre `/api/ws?vehiculo_id=<id>` en el mismo origen del proxy REST que indica `js/config.js`. El relay compartido de `api/ws.ts` y `ws.js` solo acepta un ID positivo y reenvía al origen fijo `UPSTREAM_WS_URL` con ruta `/ws/vehiculos/<id>`. Conserva el cierre 1008. El valor predeterminado de la ruta sin parámetro conserva el cliente anterior de la unidad 1.
 
 Configura `ALLOWED_ORIGIN` con el origen real de GitHub Pages y `UPSTREAM_WS_URL` con el origen WSS de EC2 y certificado válido. Cuando EC2 use el puente TLS interno, configura `WS_BRIDGE_SHARED_SECRET` como variable protegida de Vercel. El navegador no recibe ese secreto. EC2 debe conservar la ruta completa en el upgrade. Verifica también que los rewrites de `vercel.json` apunten al HTTPS vigente y que FastAPI permita el origen del panel y exponga el encabezado del historial.
+
+## Joystick y rearme
+
+La zona muerta radial se define en `CONFIG.JOYSTICK_DEAD_ZONE` como fracción del radio, con valor inicial de 0.22. El mando usa una sola dirección de los códigos 1 a 4. Para habilitarlo, la unidad debe autorizar al menos una dirección y DETENER. Con el mando enfocado funcionan las flechas y Escape termina la interacción.
+
+El joystick envía una orden por dirección. Un cambio requiere DETENER confirmado antes de emitir la siguiente dirección. Al neutralizar, soltar, cancelar un puntero, perder captura o interrumpir un gesto activo se intenta una única parada. Navegar sin una interacción activa no genera ninguna orden. El botón DETENER puede interrumpir una orden pendiente.
+
+Se guarda una marca local por unidad hasta comprobar la parada. Si el ACK falta o una orden anterior sigue sin poder ordenarse respecto de DETENER, el joystick y los movimientos quedan bloqueados y el operador debe pulsar DETENER para obtener un ACK nuevo. El navegador no repite movimientos inciertos. La marca de la pestaña y el ACK son ayudas de operación. Una pérdida de red, una solicitud HTTP que llega tarde o el cierre del navegador pueden impedir verificar la parada. El paro físico y el comportamiento del firmware se validan en banco.

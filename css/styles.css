@@ -321,3 +321,62 @@
 @media (prefers-reduced-motion: reduce) {
   .practice :is(button, a) { transition: none; }
 }
+
+.direction-controls { min-width: 0; }
+.joystick-section {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  margin-bottom: 1rem;
+}
+.joystick-section h3 { margin: 0 0 .5rem; font-size: .93rem; font-weight: 700; }
+.joystick-section p { max-width: 24ch; margin: .55rem 0 0; }
+.joystick {
+  touch-action: none;
+  user-select: none;
+  position: relative;
+  width: min(100%, 148px);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle, #31363c, #141618 75%);
+  cursor: grab;
+}
+.joystick[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.joystick:active { cursor: grabbing; }
+.joystick:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.joystick-axis { position: absolute; color: var(--muted); font-size: .65rem; pointer-events: none; }
+.axis-up { top: .3rem; left: 50%; transform: translateX(-50%); }
+.axis-down { bottom: .3rem; left: 50%; transform: translateX(-50%); }
+.axis-left { left: .35rem; top: 50%; transform: translateY(-50%); }
+.axis-right { right: .35rem; top: 50%; transform: translateY(-50%); }
+.joystick-dead-zone {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--joy-dead-zone, 22%);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 1px dashed #949da7;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.joystick-knob {
+  position: absolute;
+  left: calc(50% + var(--joy-x, 0%) * .34);
+  top: calc(50% + var(--joy-y, 0%) * .34);
+  width: 24%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid var(--yellow);
+  background: #f0b713;
+  box-shadow: 0 0 0 3px #16191c;
+  pointer-events: none;
+}
+
+@media (min-width: 560px) and (max-width: 767px) {
+  .direction-controls { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 1rem; }
+  .joystick-section { margin-bottom: 0; }
+}

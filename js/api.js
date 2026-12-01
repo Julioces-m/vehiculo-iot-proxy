@@ -15,13 +15,14 @@ class ApiError extends Error {
   }
 }
 
-async function sendRequest(path, { body, method, headers = {}, signal, includeHeaders = false } = {}) {
+async function sendRequest(path, { body, method, headers = {}, signal, includeHeaders = false, keepalive } = {}) {
   const timeout = AbortSignal.timeout(CONFIG.REQUEST_TIMEOUT_MS);
   const response = await fetch(`${CONFIG.API_BASE}${path}`, {
     method,
     headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: "omit",
+    keepalive,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout
   });
   const data = await response.json().catch(() => null);

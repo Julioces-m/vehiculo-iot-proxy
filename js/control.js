@@ -1,4 +1,22 @@
+import { CONFIG } from "./config.js";
+import { bindJoystick } from "./joystick-input.js";
+import { createJoystickMotion } from "./joystick-motion.js";
 import { hasPermission, isAdministrator } from "./state.js";
+
+const STOP = 11;
+const DIRECTIONS = [1, 2, 3, 4];
+
+function rememberLatch(context, unsafe) {
+  const key = `vehiculo-iot-detencion:${CONFIG.API_BASE}:${context.vehicle.id_vehiculo}`;
+  try {
+    if (unsafe === undefined) return sessionStorage.getItem(key) === "1";
+    if (unsafe) sessionStorage.setItem(key, "1");
+    else sessionStorage.removeItem(key);
+  } catch {
+    // El bloqueo en memoria continúa si el navegador impide el almacenamiento.
+  }
+  return false;
+}
 
 export function createControl(api, { confirmMovement, onDenied }) {
   const get = id => document.getElementById(id);
@@ -11,6 +29,8 @@ export function createControl(api, { confirmMovement, onDenied }) {
   let demoAction;
   let demoInProgress;
   let demoVersion = 0;
+  let motion;
+  const joystickElement = get("joystick");
 
   const tell = (id, text) => { get(id).textContent = text; };
   const company = () => current?.vehicle.id_empresa;
@@ -18,12 +38,25 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
   function commandCatalog() {
     if (!current?.detail || !allowed("vehiculos.controlar")) return [];
-    // La API de movimiento aún no acredita control explícito del administrador
-    // en una unidad asignada. La interfaz conserva el bloqueo por defecto.
+    // El panel mantiene el bloqueo conservador de soporte administrativo.
     if (isAdministrator(current.user)
         && (!Object.hasOwn(current.vehicle, "id_empresa") || company() !== null)) return [];
     return (current.detail.comandos ?? []).filter(row => Number(row.activo) === 1);
   }
+
+  function permits(code) {
+    return commandCatalog().some(row => Number(row.codigo) === code);
+  }
+
+  function joystickAvailable() {
+    const state = motion?.snapshot();
+    return Boolean(motion && permits(STOP) && DIRECTIONS.some(permits)
+      && !order && !demoInProgress && !demoAction && !state.active && !state.latched && !state.stopping && !state.moving);
+  }
+
+  const deadZone = Number(CONFIG.JOYSTICK_DEAD_ZONE);
+  const joystick = bindJoystick(joystickElement, () => motion, joystickAvailable,
+    deadZone >= 0 && deadZone < 1 ? deadZone : 0.22);
 
   function demoCatalog() {
     return (current?.detail?.demos ?? []).filter(row => Number(row.activo ?? row.activa) === 1);
@@ -35,12 +68,17 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
   function renderControls() {
     const codes = new Set(commandCatalog().map(row => Number(row.codigo)));
+    const state = motion?.snapshot();
+    const joystickBusy = state?.active || state?.moving || state?.stopping || state?.latched;
+    joystickElement.setAttribute("aria-disabled", String(!joystickAvailable() && !state?.active));
     for (const button of buttons) {
       const code = Number(button.dataset.command);
-      button.disabled = !codes.has(code) || Boolean(order && (code !== 11 || order.code === 11));
+      button.disabled = !codes.has(code) || (code === STOP
+        ? Boolean(state?.stopping || order?.code === STOP)
+        : Boolean(order || joystickBusy));
     }
     picker.disabled = demoCatalog().length === 0;
-    run.disabled = !canExecuteDemo() || !picker.value || Boolean(demoAction || demoInProgress);
+    run.disabled = !canExecuteDemo() || !picker.value || Boolean(demoAction || demoInProgress || order || joystickBusy);
     cancel.disabled = !canExecuteDemo() || demoAction === "cancel";
   }
 
@@ -61,7 +99,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function setContext(next, notice) {
-    if (!next || next.signal !== current?.signal) {
+    const contextChanged = next !== current;
+    if (contextChanged) {
+      joystick.stop();
       order = null;
       demoAction = null;
       demoInProgress = null;
@@ -71,6 +111,25 @@ export function createControl(api, { confirmMovement, onDenied }) {
       setDemoStatus("Sin actividad", "", "");
     }
     current = next;
+    if (contextChanged) {
+      motion = next ? createJoystickMotion({
+        initiallyLatched: rememberLatch(next),
+        remember: unsafe => rememberLatch(next, unsafe),
+        send: code => sendCommand(next, code),
+        permits: code => next === current && permits(code),
+        changed(state, status) {
+          if (next !== current) return;
+          tell("joystick-status", status);
+          if (!state.active) joystick.stop();
+          renderControls();
+        }
+      }) : null;
+    }
+    if (!motion) tell("joystick-status", "Selecciona una unidad autorizada.");
+    else if (!permits(STOP) || !DIRECTIONS.some(permits)) {
+      joystick.stop();
+      tell("joystick-status", "Joystick no disponible. Requiere dirección y DETENER autorizados.");
+    } else tell("joystick-status", motion.status());
     const text = notice || (current?.detail
       ? !commandCatalog().length ? "El backend no acredita permiso de control para esta unidad."
         : demoCatalog().length && !canExecuteDemo() ? "La sesión puede consultar las demos. La ejecución requiere permiso." : ""
@@ -83,40 +142,70 @@ export function createControl(api, { confirmMovement, onDenied }) {
     renderDemos();
   }
 
-  async function send(button) {
-    const context = current;
-    const code = Number(button.dataset.command);
+  function sendCommand(context, code) {
     const command = commandCatalog().find(row => Number(row.codigo) === code);
-    if (!context || !command || button.disabled) return;
-    const action = { code };
+    if (!context || context !== current || !command) return Promise.resolve({ rejected: true });
+    const action = { code, result: null };
     order = action;
     renderControls();
     tell("command-requested", command.nombre);
     tell("command-accepted", "Pendiente");
     tell("command-reported", "Sin confirmación");
     tell("command-feedback", "Esperando respuesta de la API.");
-    try {
-      const response = await api.move(context.vehicle.id_vehiculo, code, company(), { signal: context.signal });
-      if (context.signal.aborted) return;
-      const event = response?.data;
-      const confirmed = Number(event?.codigo) === code && confirmMovement(event);
-      if (order !== action) return;
-      const accepted = response?.status === "ok";
-      tell("command-accepted", accepted ? command.nombre : "Respuesta no reconocida");
-      tell("command-reported", confirmed ? event.comando : "Sin confirmación");
-      tell("command-feedback", confirmed ? "El dispositivo reportó la ejecución."
-        : accepted ? "La API aceptó la orden. Falta confirmación del dispositivo." : "La API no confirmó que aceptó la orden.");
-    } catch (error) {
-      if (context.signal.aborted) return;
-      if ([401, 403].includes(error.status)) onDenied(error.status);
-      if (order !== action) return;
-      tell("command-accepted", "Sin aceptación confirmada");
-      tell("command-feedback", error.message);
-    } finally {
-      if (order === action) {
-        order = null;
-        renderControls();
+
+    action.promise = transmit();
+    return action.promise;
+
+    async function transmit() {
+      try {
+        // DETENER conserva la unidad original si la interacción termina justo
+        // al cambiar de selección o al abandonar la página.
+        const response = await api.move(context.vehicle.id_vehiculo, code, context.vehicle.id_empresa,
+          code === STOP ? { keepalive: true } : { signal: context.signal });
+        const event = response?.data;
+        const confirmed = response?.status === "ok" && event?.estado === "ejecutado"
+          && event.tipo_evento === "movimiento_individual" && Number(event.codigo) === code
+          && Number(event.vehiculo_id) === context.vehicle.id_vehiculo
+          && typeof event.id_orden === "string" && event.id_orden.length > 0;
+        action.result = { confirmed, timestamp: event?.timestamp };
+        if (current === context && confirmed) confirmMovement(event);
+        if (order === action && current === context) {
+          const accepted = response?.status === "ok";
+          tell("command-accepted", accepted ? command.nombre : "Respuesta no reconocida");
+          tell("command-reported", confirmed ? event.comando || command.nombre : "Sin confirmación");
+          tell("command-feedback", confirmed ? "El dispositivo reportó la ejecución."
+            : accepted ? "La API aceptó la orden. Falta confirmación del dispositivo." : "La API no confirmó que aceptó la orden.");
+        }
+      } catch (error) {
+        action.result = {
+          interrupted: error.detail?.estado === "interrumpido",
+          rejected: [400, 401, 403, 404, 422].includes(error.status)
+        };
+        if (current === context && !context.signal.aborted) {
+          if (order === action) {
+            tell("command-accepted", "Sin aceptación confirmada");
+            tell("command-feedback", error.message);
+          }
+          if ([401, 403].includes(error.status)) onDenied(error.status);
+        }
+      } finally {
+        if (order === action) {
+          order = null;
+          renderControls();
+        }
       }
+      return action.result;
+    }
+  }
+
+  function handleButton(button) {
+    if (button.disabled) return;
+    const code = Number(button.dataset.command);
+    if (code === STOP) {
+      motion?.emergencyStop(order);
+      joystick.stop();
+    } else {
+      sendCommand(current, code);
     }
   }
 
@@ -198,9 +287,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
     renderControls();
   }
 
-  for (const button of buttons) button.addEventListener("click", () => send(button));
+  for (const button of buttons) button.addEventListener("click", () => handleButton(button));
   picker.addEventListener("change", showDescription);
   run.addEventListener("click", () => changeDemo("run"));
   cancel.addEventListener("click", () => changeDemo("cancel"));
-  return { setContext, onEvent };
+  return { setContext, onEvent, interrupt: joystick.stop };
 }

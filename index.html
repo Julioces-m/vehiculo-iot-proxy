@@ -101,6 +101,21 @@
 
           <div class="drive-layout">
 
+            <div class="direction-controls">
+              <div class="joystick-section">
+                <h3>Joystick</h3>
+                <div id="joystick" class="joystick" role="group" tabindex="0" aria-disabled="true"
+                  aria-label="Joystick de desplazamiento" aria-describedby="joystick-help joystick-status">
+                  <span class="joystick-axis axis-up" aria-hidden="true">▲</span>
+                  <span class="joystick-axis axis-right" aria-hidden="true">▶</span>
+                  <span class="joystick-axis axis-down" aria-hidden="true">▼</span>
+                  <span class="joystick-axis axis-left" aria-hidden="true">◀</span>
+                  <span class="joystick-dead-zone" aria-hidden="true"></span>
+                  <span class="joystick-knob" aria-hidden="true"></span>
+                </div>
+                <p id="joystick-help" class="microcopy">Arrastra o mantén una flecha pulsada. Suelta para detener.</p>
+                <p id="joystick-status" class="microcopy" role="status">Selecciona una unidad autorizada.</p>
+              </div>
             <div class="dpad" aria-label="Controles de desplazamiento">
 
               <button class="control-key key-forward"
@@ -145,6 +160,7 @@
               </button>
 
             </div>
+            </div>
 
             <div class="drive-readout" aria-live="polite">
               <dl class="order-readout">
@@ -153,7 +169,6 @@
                 <div><dt>Reportado por el dispositivo</dt><dd id="command-reported">—</dd></div>
               </dl>
               <p id="command-feedback" class="muted" role="status"></p>
-              <p class="microcopy">Cruceta por clic. Joystick continuo pendiente.</p>
             </div>
 
           </div>

@@ -29,7 +29,8 @@ function installFixtures() {
     permisos_globales: [], permisos_por_empresa: { 8: companyPermissions }
   };
   const commands = {
-    1: [{ codigo: 1, nombre: "AVANZAR", activo: 1 }, { codigo: 11, nombre: "DETENER", activo: 1 }],
+    1: [{ codigo: 1, nombre: "AVANZAR", activo: 1 }, { codigo: 4, nombre: "DERECHA", activo: 1 },
+      { codigo: 11, nombre: "DETENER", activo: 1 }],
     2: [{ codigo: 2, nombre: "RETROCEDER", activo: 1 }]
   };
   const tokens = { access_token: "token-local", refresh_token: "refresh-local", expires_in: 300 };
@@ -86,6 +87,7 @@ function installFixtures() {
     }
     const movement = path.match(/^\/api\/v1\/estado\/vehiculos\/(\d+)\/movimiento$/);
     if (movement && method === "POST") {
+      if (body.comando === 11 && mock.failStop) throw new TypeError("Fallo de parada simulado");
       return json({
         status: "ok",
         data: mock.withoutAck ? { codigo: body.comando } : {
@@ -442,6 +444,81 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await js("mock.emit({ tipo_evento: 'movimiento_individual', vehiculo_id: 1, estado: 'ejecutado', id_orden: 'tardio', comando: 'Otro vehículo' })");
     assert.equal(await js("document.querySelector('#confirmed-command').textContent"), "Recuperado 2");
     assert.equal(await js(movements), 0);
+  });
+
+  await t.test("Joystick con ratón, zona muerta, cambio de dirección, neutral y liberación", async () => {
+    await page.viewport(1365, 1080);
+    await navigate("#/control");
+    await wait(currentView + " === 'control'");
+    await choose(1);
+    await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
+    await js("document.querySelector('#joystick').scrollIntoView({block:'center', behavior:'instant'})");
+    await wait(`(() => {
+      const joy = document.querySelector('#joystick');
+      const r = joy.getBoundingClientRect();
+      return joy.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })()`);
+    const box = await js("document.querySelector('#joystick').getBoundingClientRect().toJSON()");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const motion = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
+    const move = (type, px, py, extras = {}) => send("Input.dispatchMouseEvent", { type, x: px, y: py, ...extras });
+    await move("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
+    await move("mouseMoved", x + 3, y + 4, { buttons: 1 });
+    assert.deepEqual(await js(motion), []);
+    await move("mouseMoved", x, y - box.height * .34, { buttons: 1 });
+    await wait(motion + ".length === 1");
+    await wait("document.querySelector('#joystick-status').textContent.startsWith('Movimiento confirmado')");
+    await move("mouseMoved", x + 2, y - box.height * .33, { buttons: 1 });
+    await move("mouseMoved", x + box.width * .34, y, { buttons: 1 });
+    await wait(motion + ".length === 3");
+    await wait("document.querySelector('#joystick-status').textContent.startsWith('Movimiento confirmado')");
+    await move("mouseMoved", x, y, { buttons: 1 });
+    await wait(motion + ".length === 4");
+    await move("mouseReleased", x, y, { button: "left", buttons: 0, clickCount: 1 });
+    await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
+    assert.equal(await js("document.querySelector('#command-reported').textContent"), "DETENER");
+    assert.deepEqual(await js(motion), [1, 11, 4, 11]);
+    await page.capture("escritorio-joystick");
+  });
+
+  await t.test("Joystick táctil cancelado, fallo de STOP y rearme explícito", async () => {
+    await page.viewport(390, 980, true);
+    await js("document.querySelector('#joystick').scrollIntoView({block:'center'}); mock.failStop = true");
+    const box = await js("document.querySelector('#joystick').getBoundingClientRect().toJSON()");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height * .18;
+    const motion = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
+    const before = await js(motion + ".length");
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await wait(motion + ".length === " + (before + 1));
+    await send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    await wait("document.querySelector('#joystick-status').textContent.includes('para rearmar')");
+    assert.deepEqual((await js(motion)).slice(-2), [1, 11]);
+    assert.equal(await js("document.querySelector('#joystick').getAttribute('aria-disabled')"), "true");
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await js(motion + ".length"), before + 2);
+    await js("mock.failStop = false; document.querySelector('#stop-button').click()");
+    await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
+    assert.deepEqual((await js(motion)).slice(-3), [1, 11, 11]);
+    await page.capture("movil-joystick");
+  });
+
+  await t.test("Flechas del teclado, pérdida de foco y navegación inactiva", async () => {
+    const motion = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
+    const before = await js(motion + ".length");
+    await js("document.querySelector('#joystick').focus()");
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
+    await wait(motion + ".length === " + (before + 1));
+    await js("window.dispatchEvent(new Event('blur'))");
+    await wait(motion + ".length === " + (before + 2));
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
+    await navigate("#/monitoreo");
+    await wait(currentView + " === 'monitoreo'");
+    await navigate("#/control");
+    assert.deepEqual((await js(motion)).slice(-2), [1, 11]);
+    assert.equal(await js(motion + ".length"), before + 2);
   });
 
   console.log("Capturas con servicios de prueba: " + folder);

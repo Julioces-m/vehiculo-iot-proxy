@@ -120,6 +120,7 @@ function renderSelection(message = "") {
 function selectVehicle(id, message = "") {
   const vehicle = session?.vehicles.find(row => row.id_vehiculo === id);
   if (vehicle && selection?.vehicle.id_vehiculo === id) return;
+  control.interrupt();
   selection?.controller.abort();
   disconnectSocket();
   selection = null;
@@ -243,6 +244,7 @@ for (const picker of pickers) {
 }
 
 startNavigation((nextRoute, section) => {
+  if (route === "control" && nextRoute !== route) control.interrupt();
   const enteredMonitoring = route !== nextRoute && nextRoute === "monitoreo";
   route = nextRoute;
   adminSection = section;
