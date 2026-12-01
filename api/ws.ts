@@ -26,7 +26,7 @@ function getMessageSize(data: RawData): number {
 wss.on("connection", (client) => {
   const upstreamUrl =
     process.env.UPSTREAM_WS_URL ||
-    "ws://54.198.67.99:8000/ws/vehiculos/1";
+    "wss://52.202.106.94/ws/vehiculos/1";
 
   console.log("[WS] Cliente conectado");
 

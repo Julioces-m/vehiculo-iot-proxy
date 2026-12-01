@@ -34,7 +34,7 @@ Códigos de comando recibidos del catálogo real: 1 avanzar, 2 retroceder, 3 izq
 
 ## WebSocket — pendiente de puente WSS
 
-El frontend espera `wss://TU-DOMINIO-VERCEL/api/ws/vehiculos/1`. El WebSocket upstream confirmado por el proyecto es `ws://54.198.67.99:8000/ws/vehiculos/1`.
+El frontend espera `wss://TU-DOMINIO-VERCEL/api/ws/vehiculos/1`. El WebSocket upstream confirmado por el proyecto es `wss://52.202.106.94/ws/vehiculos/1`.
 
 Los rewrites REST de `vercel.json` conservan el prefijo `/api` y reenvían `/health` por separado. El rewrite HTTP de `vercel.json` **no configura por sí solo un puente WebSocket**. Para habilitar WSS se necesita desplegar una función/relay WebSocket compatible con el runtime y plan de Vercel, o configurar TLS/WSS directamente en el servidor FastAPI. Hasta entonces, el indicador WebSocket permanecerá desconectado y no se debe considerar que el puente está operativo.
 
