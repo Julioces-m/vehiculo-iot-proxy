@@ -1,0 +1,12 @@
+Avisos de terceros
+
+MediaPipe Tasks Vision 1.2.3 (@mediapipe/tasks-vision)
+Proyecto MediaPipe de Google AI Edge
+https://github.com/google-ai-edge/mediapipe
+Licencia Apache 2.0. El texto de la licencia acompaña este archivo en LICENSE.txt.
+Los archivos JavaScript y WebAssembly se copian sin modificaciones desde el paquete de npm.
+
+Hand Landmarker es el modelo de MediaPipe de Google AI Edge.
+La aplicación carga el modelo publicado por Google a través de HTTPS.
+https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker
+

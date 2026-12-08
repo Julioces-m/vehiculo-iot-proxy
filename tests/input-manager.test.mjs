@@ -1,0 +1,204 @@
+﻿import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  createInputManager
+} from "../assets/js/modalities/input-manager.js";
+
+const wait = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
+
+function fixture(timeoutMs = 200) {
+  const commands = [];
+
+  let mode = "DEMO";
+  let available = true;
+  let accepted = true;
+
+  const manager = createInputManager({
+    getMode: () => mode,
+    canAcquire: () => available,
+    dispatch: code => {
+      commands.push(code);
+      return accepted;
+    },
+    timeoutMs
+  });
+
+  return {
+    manager,
+    commands,
+    real: () => { mode = "REAL"; },
+    deny: () => { available = false; },
+    reject: () => { accepted = false; }
+  };
+}
+
+test("Inicia con modalidad manual", () => {
+  const f = fixture();
+
+  assert.equal(f.manager.snapshot().owner, "manual");
+  assert.equal(f.manager.isBusy(), false);
+});
+
+test("Vision obtiene autorizacion en DEMO", () => {
+  const f = fixture();
+
+  assert.ok(f.manager.acquire("vision"));
+  assert.equal(f.manager.snapshot().owner, "vision");
+  assert.deepEqual(f.commands, [11]);
+
+  f.manager.release();
+});
+
+test("No permite modalidades simultaneas", () => {
+  const f = fixture();
+
+  f.manager.acquire("vision");
+
+  assert.equal(f.manager.acquire("sensors"), null);
+  assert.equal(f.manager.acquire("voice"), null);
+
+  f.manager.release();
+});
+
+test("Modalidades auxiliares bloqueadas en REAL", () => {
+  const f = fixture();
+
+  f.real();
+
+  assert.equal(f.manager.acquire("vision"), null);
+  assert.deepEqual(f.commands, []);
+});
+
+test("Rechaza comandos de otra modalidad", () => {
+  const f = fixture();
+
+  const token = f.manager.acquire("vision");
+
+  assert.equal(
+    f.manager.submit("sensors", token, 1),
+    false
+  );
+
+  assert.deepEqual(f.commands, [11]);
+
+  f.manager.release();
+});
+
+test("Rechaza codigos desconocidos", () => {
+  const f = fixture();
+
+  const token = f.manager.acquire("vision");
+
+  for (const code of [0, 12, 99, NaN, "1"]) {
+    assert.equal(
+      f.manager.submit("vision", token, code),
+      false
+    );
+  }
+
+  f.manager.release();
+});
+
+test("Cambio de movimiento ejecuta STOP primero", () => {
+  const f = fixture();
+
+  const token = f.manager.acquire("vision");
+
+  assert.equal(
+    f.manager.submit("vision", token, 1), true
+  );
+
+  assert.equal(
+    f.manager.submit("vision", token, 4), true
+  );
+
+  assert.deepEqual(f.commands, [11, 1, 11, 4]);
+
+  f.manager.release();
+});
+
+test("DETENER invalida la autorizacion anterior", () => {
+  const f = fixture();
+
+  const token = f.manager.acquire("vision");
+
+  f.manager.submit("vision", token, 1);
+  f.manager.submit("vision", token, 11);
+
+  assert.equal(f.manager.isBusy(), false);
+
+  assert.equal(
+    f.manager.submit("vision", token, 1), false
+  );
+
+  assert.deepEqual(f.commands, [11, 1, 11]);
+});
+
+test("Una entrada caducada produce STOP", async () => {
+  const f = fixture(30);
+
+  const token = f.manager.acquire("vision");
+
+  f.manager.submit("vision", token, 1);
+
+  await wait(100);
+
+  assert.equal(f.manager.isBusy(), false);
+  assert.equal(f.commands.at(-1), 11);
+});
+
+test("Cambiar a REAL impide nuevos comandos", () => {
+  const f = fixture();
+
+  const token = f.manager.acquire("vision");
+
+  f.manager.submit("vision", token, 1);
+
+  f.real();
+
+  assert.equal(
+    f.manager.submit("vision", token, 2), false
+  );
+
+  assert.equal(f.manager.isBusy(), false);
+  assert.deepEqual(f.commands, [11, 1]);
+});
+
+test("Respeta el bloqueo del controlador principal", () => {
+  const f = fixture();
+
+  f.deny();
+
+  assert.equal(f.manager.acquire("voice"), null);
+  assert.deepEqual(f.commands, []);
+});
+
+test("No adquiere control si el visor rechaza STOP", () => {
+  const f = fixture();
+
+  f.reject();
+
+  assert.equal(f.manager.acquire("vision"), null);
+  assert.equal(f.manager.isBusy(), false);
+});
+
+test("Una nueva modalidad invalida tokens anteriores", () => {
+  const f = fixture();
+
+  const first = f.manager.acquire("vision");
+
+  f.manager.release();
+
+  const second = f.manager.acquire("vision");
+
+  assert.notEqual(first, second);
+
+  assert.equal(
+    f.manager.submit("vision", first, 1),
+    false
+  );
+
+  f.manager.release();
+});
