@@ -118,6 +118,15 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function disarm(reason = "Control REAL desarmado") {
+
+    console.warn("[DESARME54]", {
+        motivo: reason,
+        conexion: getTwinLink(),
+        armado: armed,
+        pendiente: armPending,
+        joystick: motion?.snapshot(),
+        hora: new Date().toISOString()
+    });
     const wasLive = armed || armPending;
 
     armed = false;
@@ -396,6 +405,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function sendCommand(context, code) {
+
+    console.info("[ENVIO54]", {
+        codigo: code,
+        modo: getTwinMode(),
+        armado: armed,
+        joystick: motion?.snapshot(),
+        hora: new Date().toISOString()
+    });
     if (isDemo()) {
         const ok = sendLocalCommand(code);
         tell("command-requested", LOCAL_COMMANDS[code] || "Desconocido");
@@ -449,6 +466,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
           && Number(event.vehiculo_id) === context.vehicle.id_vehiculo
           && typeof event.id_orden === "string" && event.id_orden.length > 0;
         action.result = { confirmed, timestamp: event?.timestamp };
+
+        console.info("[ACK54]", {
+            codigo: code,
+            confirmado: confirmed,
+            estado: event?.estado,
+            orden: event?.id_orden,
+            timestamp: event?.timestamp
+        });
         if (current === context && confirmed) confirmMovement(event);
         if (order === action && current === context) {
           const accepted = response?.status === "ok";
@@ -631,6 +656,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
     interrupt: interruptAll
   };
 }
+
+
+
 
 
 

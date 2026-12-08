@@ -175,10 +175,11 @@ export function receiveTwinEvent(event) {
 
     emit("twin:remote", {
         command,
-        duration: 500,
+        duration: 1000,
         estimated: true,
         eventAge: age
     });
 
     return true;
 }
+

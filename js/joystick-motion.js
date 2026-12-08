@@ -1,4 +1,4 @@
-const STOP = 11;
+﻿const STOP = 11;
 
 function ackTime(result) {
   let value = result?.timestamp;
@@ -13,7 +13,36 @@ function precedesStop(previous, stop) {
 }
 
 export function createJoystickMotion({ send, permits, changed, remember, initiallyLatched = false }) {
+  // CONTINUOUS_JOYSTICK_54
+  let renewalTimer;
   let active = false;
+
+  function cancelRenewal() {
+    clearTimeout(renewalTimer);
+    renewalTimer = undefined;
+  }
+
+  function scheduleRenewal(command) {
+    cancelRenewal();
+
+    renewalTimer = setTimeout(() => {
+      renewalTimer = undefined;
+
+      if (!active || latched || stopping || pendingMove ||
+          movement !== command || desired !== command.code) {
+        return;
+      }
+
+      if (!permits(desired) || !permits(STOP)) {
+        finishInput();
+        askStop(command);
+        return;
+      }
+
+      movement = null;
+      advance();
+    }, Math.max(0, 250 - (performance.now() - command.startedAt)));
+  }
   let desired;
   let movement;
   let pendingMove;
@@ -28,11 +57,13 @@ export function createJoystickMotion({ send, permits, changed, remember, initial
   }
 
   function finishInput() {
+    cancelRenewal();
     active = false;
     desired = undefined;
   }
 
   function askStop(previous = pendingMove ?? movement) {
+    cancelRenewal();
     if (stopping) return stopping.promise;
     const needsOrdering = previous && !previous.result;
     const operation = { result: null };
@@ -67,12 +98,26 @@ export function createJoystickMotion({ send, permits, changed, remember, initial
   function advance() {
     if (!active || latched || stopping || pendingMove || !desired || !permits(desired) || !permits(STOP)) return;
     if (movement?.code === desired) return;
-    const command = { code: desired, result: null };
+    const command = {
+      code: desired,
+      result: null,
+      startedAt: performance.now()
+    };
     movement = pendingMove = command;
     remember(true);
     update("Movimiento solicitado. Esperando confirmación.");
     command.promise = execute(command.code).then(result => {
       command.result = result;
+
+      console.info("[JOYSTICK 5.4]", {
+        codigo: command.code,
+        latencia_ms: Math.round(performance.now() - command.startedAt),
+        confirmado: result.confirmed,
+        activo: active,
+        direccion: desired,
+        deteniendo: Boolean(stopping),
+        bloqueado: latched
+      });
       pendingMove = null;
       if (stopping || movement !== command) return result;
 
@@ -86,7 +131,13 @@ export function createJoystickMotion({ send, permits, changed, remember, initial
           askStop(command);
         }
       } else {
-        update("Movimiento confirmado. Suelta para detener.");
+        if (performance.now() - command.startedAt >= 850) {
+          finishInput();
+          askStop(command);
+        } else {
+          update("Movimiento confirmado. Suelta para detener.");
+          scheduleRenewal(command);
+        }
       }
       return result;
     });
@@ -119,3 +170,8 @@ export function createJoystickMotion({ send, permits, changed, remember, initial
     }
   };
 }
+
+
+
+
+
