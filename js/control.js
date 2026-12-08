@@ -1,7 +1,14 @@
-﻿import { runLocalSequence } from "./twin-sequences.js";
+import { runLocalSequence } from "./twin-sequences.js";
 import { LOCAL_COMMANDS, sendLocalCommand } from "./twin-bridge.js";
 
-import { getTwinMode, getTwinLink } from "./twin-sync.js";
+import {
+    getTwinMode,
+    getTwinLink,
+    authorizeTwinExecution,
+    clearTwinExecution
+} from "./twin-sync.js";
+
+import { createRealSequence } from "./twin-real-sequence.js";
 
 // TWIN_REAL_ARMING_V1
 
@@ -129,6 +136,10 @@ export function createControl(api, { confirmMovement, onDenied }) {
         hora: new Date().toISOString()
     });
     const wasLive = armed || armPending;
+
+    if (realSequence.isRunning()) {
+      realSequence.cancel(reason);
+    }
 
     armed = false;
     armPending = false;
@@ -302,7 +313,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     if (!isDemo() && (!armed || !realReady())) return false;
     const state = motion?.snapshot();
     return Boolean(motion && permits(STOP) && DIRECTIONS.some(permits)
-      && !order && !demoInProgress && !demoAction && !state.active && !state.latched && !state.stopping && !state.moving);
+      && !order && !sequenceBusy() && !state.active && !state.latched && !state.stopping && !state.moving);
   }
 
   const deadZone = Number(CONFIG.JOYSTICK_DEAD_ZONE);
@@ -313,6 +324,74 @@ export function createControl(api, { confirmMovement, onDenied }) {
   // TWIN_LOCAL_SEQUENCES_V1
 
   let localDemoController = null;
+
+  // TWIN_REAL_SEQUENCE_INTEGRATION_V1
+
+  const realSequence = createRealSequence({
+    api,
+
+    canContinue: context => Boolean(
+      SEQUENCES_ENABLED &&
+      !isDemo() &&
+      armed &&
+      current === context &&
+      !context?.signal?.aborted &&
+      !document.hidden &&
+      realReady() &&
+      allowed("demos.ejecutar") &&
+      allowed("vehiculos.controlar") &&
+      !motion?.snapshot().latched &&
+      !motion?.snapshot().stopping
+    ),
+
+    authorizeExecution: authorizeTwinExecution,
+    clearExecution: clearTwinExecution,
+
+    onStatus(label, feedback) {
+      setDemoStatus(
+        label,
+        realSequence.isRunning() ? "running" : "stopped",
+        feedback
+      );
+
+      renderControls();
+    },
+
+    onUnsafe(reason) {
+      if (current) rememberLatch(current, true);
+
+      armed = false;
+      armPending = false;
+      armAttempt++;
+
+      clearTimeout(pulseTimer);
+      clearTwinExecution();
+
+      joystick.stop();
+
+      if (current && motion && permits(STOP)) {
+        motion.emergencyStop(order);
+      }
+
+      setDemoStatus(
+        "Parada sin confirmar",
+        "unconfirmed",
+        reason
+      );
+
+      renderControls();
+    }
+  });
+
+  function sequenceBusy() {
+    return Boolean(
+      localDemoController ||
+      realSequence.isRunning() ||
+      demoAction ||
+      demoInProgress
+    );
+  }
+
 
   function cancelLocalDemo() {
     if (!localDemoController) return;
@@ -426,13 +505,15 @@ export function createControl(api, { confirmMovement, onDenied }) {
         || (!isDemo() && code !== STOP && (!armed || !realReady()))
         || (code === STOP
         ? Boolean(state?.stopping || order?.code === STOP)
-        : Boolean(order || joystickBusy));
+        : Boolean(order || joystickBusy || sequenceBusy()));
     }
-    picker.disabled = demoCatalog().length === 0;
-    run.disabled = !canExecuteDemo() || !picker.value || Boolean(demoAction || demoInProgress || order || joystickBusy);
+    picker.disabled =
+      demoCatalog().length === 0 || sequenceBusy();
+    run.disabled = !canExecuteDemo() || !picker.value || Boolean(sequenceBusy() || order || joystickBusy)
+      || (!isDemo() && (!armed || !realReady()));
     cancel.disabled = isDemo()
       ? !localDemoController
-      : !canExecuteDemo() || demoAction === "cancel";
+      : !realSequence.isRunning();
     renderArm();
   }
 
@@ -455,7 +536,13 @@ export function createControl(api, { confirmMovement, onDenied }) {
   function setContext(next, notice, force = false) {
     const contextChanged = force || next !== current;
 
-    if (contextChanged) cancelLocalDemo();
+    if (contextChanged) {
+      cancelLocalDemo();
+
+      if (realSequence.isRunning()) {
+        realSequence.cancel("Cambio de contexto");
+      }
+    }
 
     if (contextChanged && (armed || armPending)) {
       disarm("Cambio de contexto. Control desarmado.");
@@ -507,6 +594,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function sendCommand(context, code) {
+    if (code !== STOP && sequenceBusy()) {
+      return Promise.resolve({ rejected: true });
+    }
 
     console.info("[ENVIO54]", {
         codigo: code,
@@ -609,6 +699,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
   function handleButton(button) {
     if (Number(button.dataset.command) === STOP) {
       cancelLocalDemo();
+
+      if (realSequence.isRunning()) {
+        realSequence.cancel("DETENER solicitado");
+        clearTwinExecution();
+      }
     }
     if (button.disabled) return;
     const code = Number(button.dataset.command);
@@ -633,78 +728,44 @@ export function createControl(api, { confirmMovement, onDenied }) {
       else if (action === "run") await executeLocalDemo();
       return;
     }
-    if (!SEQUENCES_ENABLED) return;
-    if (isDemo()) return;
-    const context = current;
-    const demo = demoCatalog().find(row => String(row.id_demo) === picker.value);
-    if (!context || !canExecuteDemo() || (action === "run" && (!demo || run.disabled))
-        || (action === "cancel" && cancel.disabled)) return;
 
-    const previousDemo = demoInProgress;
-    const expected = demoVersion;
-    if (action === "run") demoInProgress = Number(demo.id_demo);
-    demoAction = action;
-    renderControls();
-    setDemoStatus(action === "run" ? "Ejecución solicitada" : "Cancelación solicitada", "running", "Esperando respuesta de la API.");
-    try {
-      const response = action === "run"
-        ? await api.runDemo(demo.id_demo, company(), { signal: context.signal })
-        : await api.cancelDemo(context.vehicle.id_vehiculo, company(), { signal: context.signal });
-      if (context.signal.aborted || demoVersion !== expected || demoAction !== action) return;
-      const accepted = action === "run" ? response?.status === "en_proceso"
-        : ["cancelacion_solicitada", "cancelada"].includes(response?.status);
-      setDemoStatus(accepted ? action === "run" ? "Solicitud aceptada" : "Cancelación solicitada"
-        : "Respuesta no reconocida", "running",
-        accepted ? "Esperando eventos del dispositivo." : "La API no confirmó que aceptó la solicitud.");
-      if (!accepted && action === "run") demoInProgress = previousDemo;
-    } catch (error) {
-      if (context.signal.aborted) return;
-      if ([401, 403].includes(error.status)) onDenied(error.status);
-      if (demoVersion === expected && demoAction === action) {
-        demoInProgress = previousDemo;
-        setDemoStatus("Solicitud sin confirmar", "unconfirmed", error.message);
-      }
-    } finally {
-      if (!context.signal.aborted && demoAction === action) {
-        demoAction = null;
-        renderControls();
-      }
-    }
-  }
-
-  function onEvent(event) {
-    if (isDemo()) return;
-    if (!current || Number(event?.vehiculo_id) !== current.vehicle.id_vehiculo) return;
-    const type = event.tipo_evento;
-    if (!["demo_inicio", "demo_movimiento", "demo_detener", "demo_cancelada", "demo_fin", "demo_error"].includes(type)) return;
-    const id = Number(event.demo_id);
-    if (!Number.isSafeInteger(id) || id <= 0 || (demoInProgress != null && id !== demoInProgress)) return;
-    if (id !== demoInProgress && !demoCatalog().some(row => Number(row.id_demo) === id)) return;
-    if (type === "demo_detener" && event.estado === "enviada") {
-      if (id === demoInProgress) {
-        demoVersion++;
-        setDemoStatus("Orden DETENER enviada", "running", "Esperando confirmación del dispositivo.");
-      }
+    if (action === "cancel") {
+      await realSequence.cancel();
       return;
     }
 
-    demoVersion++;
-    if (type === "demo_inicio" || type === "demo_movimiento") {
-      demoInProgress = id;
-      const description = type === "demo_inicio" ? "Inicio reportado por el servidor."
-        : `Paso ${event.orden ?? "—"}: ${event.comando ?? "Movimiento"}`;
-      setDemoStatus(type === "demo_inicio" ? "En ejecución" : "Paso reportado", "running", description);
-    } else {
-      const stopped = type === "demo_detener"
-        ? Number(event.codigo) === 11 && event.estado === "ejecutado"
-        : event.parada_confirmada === true;
-      const label = { demo_detener: "Detención", demo_cancelada: "Cancelada", demo_fin: "Finalizada", demo_error: "Error de demo" }[type];
-      setDemoStatus(label, stopped ? "stopped" : "unconfirmed",
-        stopped ? "Parada confirmada por el dispositivo." : "Parada sin confirmar.");
-      if (type !== "demo_detener") demoInProgress = null;
-    }
+    if (!SEQUENCES_ENABLED ||
+        !armed ||
+        !realReady() ||
+        !canExecuteDemo() ||
+        run.disabled ||
+        sequenceBusy()) return;
+
+    const context = current;
+
+    const demo = demoCatalog().find(
+      row => String(row.id_demo) === picker.value
+    );
+
+    if (!context || !demo) return;
+
+    await realSequence.start(
+      context,
+      Number(demo.id_demo)
+    );
+
     renderControls();
   }
+
+
+  function onEvent(event) {
+    if (isDemo()) return;
+
+    realSequence.onEvent(event);
+
+    renderControls();
+  }
+
 
   for (const button of buttons) button.addEventListener("click", () => handleButton(button));
   picker.addEventListener("change", showDescription);
@@ -772,11 +833,3 @@ export function createControl(api, { confirmMovement, onDenied }) {
     interrupt: interruptAll
   };
 }
-
-
-
-
-
-
-
-

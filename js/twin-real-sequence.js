@@ -1,9 +1,11 @@
-﻿import { createDemoLease } from "./twin-demo-lease.js";
+import { createDemoLease } from "./twin-demo-lease.js";
 
 export function createRealSequence({
     api,
     canContinue,
     onStatus,
+    authorizeExecution = () => true,
+    clearExecution = () => {},
     onUnsafe
 }) {
     let active = null;
@@ -22,7 +24,9 @@ export function createRealSequence({
         if (!run) return;
 
         run.cancelled = true;
+        clearExecution();
         run.lease?.stop();
+        clearExecution();
 
         onStatus("Detencion solicitada", reason);
 
@@ -49,7 +53,9 @@ export function createRealSequence({
                     error.message
                 );
 
-                onUnsafe(
+                authorizeExecution = () => true,
+    clearExecution = () => {},
+    onUnsafe(
                     "No se pudo confirmar la cancelacion."
                 );
             }
@@ -113,6 +119,14 @@ export function createRealSequence({
                 return false;
             }
 
+            // TWIN_SEQUENCE_INTEGRATION_V1
+
+            if (!authorizeExecution(run.executionId)) {
+                throw new Error(
+                    "No se pudo autorizar la sincronizacion WSS"
+                );
+            }
+
             run.lease = createDemoLease({
                 interval: 500,
 
@@ -127,7 +141,9 @@ export function createRealSequence({
 
                 onFailure: reason => {
                     stop(run, reason);
-                    onUnsafe(reason);
+                    authorizeExecution = () => true,
+    clearExecution = () => {},
+    onUnsafe(reason);
                 }
             });
 
@@ -143,7 +159,9 @@ export function createRealSequence({
         } catch (error) {
             await stop(run, error.message);
 
-            onUnsafe(error.message);
+            authorizeExecution = () => true,
+    clearExecution = () => {},
+    onUnsafe(error.message);
 
             return false;
         }
@@ -177,9 +195,12 @@ export function createRealSequence({
         }
 
         run.lease?.stop();
+        clearExecution();
 
         if (event.parada_confirmada !== true) {
-            onUnsafe("Parada fisica no confirmada.");
+            authorizeExecution = () => true,
+    clearExecution = () => {},
+    onUnsafe("Parada fisica no confirmada.");
             return false;
         }
 
