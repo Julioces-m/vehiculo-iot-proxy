@@ -10,6 +10,8 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./assets/bootstrap.min.css">
   <link rel="stylesheet" href="./css/styles.css">
+  <link rel="stylesheet" href="./css/twin.css">
+  <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head>
 <body>
   <section class="auth-screen" id="login-screen" aria-labelledby="login-title">
@@ -90,6 +92,15 @@
           </div>
         </div>
         <p id="control-access" class="view-notice" role="status"></p>
+        <article class="panel twin-panel" aria-labelledby="twin-title">
+          <h2 id="twin-title">5.4 · Gemelo digital 970 TOP</h2>
+          <p>DEMO aislado: estos botones no controlan el vehículo físico. Los controles originales de abajo conservan su funcionamiento remoto.</p>
+          <div id="twin-canvas" aria-label="Modelo 3D articulado"></div>
+          <p id="twin-status" role="status">Cargando visor… Si no carga, comprueba Internet y WebGL.</p>
+          <div id="twin-buttons"></div>
+          <button type="button" class="btn btn-outline-secondary" id="twin-reset">Restablecer pose visual</button>
+          <button type="button" class="btn btn-outline-secondary" id="twin-full">Pantalla completa</button>
+        </article>
         <div class="main-grid">
           <article class="panel control-panel">
 
@@ -367,5 +378,6 @@
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
   <script type="module" src="./js/main.js"></script>
+  <script type="module" src="./js/twin-viewer.js"></script>
 </body>
 </html>
