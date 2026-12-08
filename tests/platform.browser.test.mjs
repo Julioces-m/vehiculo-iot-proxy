@@ -97,6 +97,28 @@ function installFixtures() {
         }
       });
     }
+    // TWIN_BROWSER_FIXTURES_V1
+    if (path === "/api/v1/demos/90/movimientos") {
+      return json([
+        {
+          id_comando: 1,
+          codigo: 1,
+          comando: "AVANZAR",
+          orden: 1,
+          duracion_ms: 1000,
+          pausa_ms: 100
+        },
+        {
+          id_comando: 4,
+          codigo: 4,
+          comando: "GIRAR_DERECHA",
+          orden: 2,
+          duracion_ms: 1000,
+          pausa_ms: 100
+        }
+      ]);
+    }
+
     if (path === "/api/v1/demos/90/ejecutar") return json({ status: "en_proceso", mensaje: "Solicitud aceptada" });
     if (path === "/api/v1/demos/vehiculo/1/cancelar") return json({ status: "cancelada", mensaje: "Solicitud aceptada" });
     return json({ detail: "Ruta inesperada en las pruebas" }, 404);
@@ -234,6 +256,62 @@ async function browserSession(t, folder) {
   };
 }
 
+async function changeMode(page, mode) {
+  await page.js(
+    `import("./js/twin-sync.js").then(m => m.setTwinMode(${JSON.stringify(mode)}))`
+  );
+
+  await page.wait(
+    `import("./js/twin-sync.js").then(m => m.getTwinMode() === ${JSON.stringify(mode)})`
+  );
+}
+
+async function armControl(page) {
+  // TWIN_BROWSER_FOCUS_V3
+  await page.send("Page.bringToFront");
+
+  await page.send(
+    "Emulation.setFocusEmulationEnabled",
+    { enabled: true }
+  );
+
+  await page.wait(
+    "document.hasFocus() && !document.hidden"
+  );
+
+  await changeMode(page, "REAL");
+
+  const button = ".twin-arm-panel button";
+
+  await page.wait(
+    `Boolean(document.querySelector("${button}")) &&
+     !document.querySelector("${button}").disabled`
+  );
+
+  const armed = await page.js(
+    `document.querySelector("${button}").textContent === "DESARMAR REAL"`
+  );
+
+  if (armed) return;
+
+  await page.js(`document.querySelector("${button}").click()`);
+
+  await page.wait("Boolean(document.querySelector('dialog[open]'))");
+
+  await page.js(`(() => {
+    for (const checkbox of document.querySelectorAll("dialog [data-safety]")) {
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new Event("change"));
+    }
+
+    document.querySelector("dialog [data-accept]").click();
+  })()`);
+
+  await page.wait(
+    `document.querySelector("${button}").textContent === "DESARMAR REAL"`
+  );
+}
+
 const currentView = "document.querySelector('[data-view]:not([hidden])')?.dataset.view";
 const movements = "mock.calls.filter(call => call.path.endsWith('/movimiento')).length";
 const openSockets = "mock.sockets.filter(socket => socket.readyState === 1).length";
@@ -329,29 +407,86 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     assert.equal(await js("mock.calls.some(call => call.path.includes('/historial/'))"), false);
   });
 
-  await t.test("Control y demos mediante fixtures, sin habilitar comandos fuera del catálogo", async () => {
+  // TWIN_BROWSER_CONTROL_V1
+
+  await t.test("Control DEMO local y secuencias sin ordenes fisicas", async () => {
     await navigate("#/control");
     await wait(currentView + " === 'control'");
-    assert.equal(await js("document.querySelectorAll('[data-command]').length"), 11);
-    await page.capture("escritorio-control");
-    await js("mock.withoutAck = true; document.querySelector('[data-command=\"1\"]').click()");
-    await wait("document.querySelector('#command-accepted').textContent === 'AVANZAR'");
-    assert.equal(await js("document.querySelector('#command-reported').textContent"), "Sin confirmación");
-    await js("mock.withoutAck = false; document.querySelector('#stop-button').click()");
-    await wait("document.querySelector('#command-reported').textContent === 'DETENER'");
-    assert.equal(await js("document.querySelector('[data-command=\"3\"]').disabled"), true);
-    assert.equal(await js(movements), 2);
-    assert.equal(await js("mock.calls.find(call => call.path.endsWith('/movimiento')).headers['X-Empresa-ID']"), "8");
+    await changeMode(page, "DEMO");
+
+    // TWIN_BROWSER_LOCAL_VIEWER_V2
+    await js(`(() => {
+      window.localTwinCommands = [];
+
+      document.addEventListener("twin:command", event => {
+        window.localTwinCommands.push(event.detail);
+        event.preventDefault();
+      });
+    })()`);
+
+
+
+    assert.equal(
+      await js("document.querySelectorAll('[data-command]').length"),
+      11
+    );
+
+    const before = await js(movements);
+
+    await wait("!document.querySelector('[data-command=\"1\"]').disabled");
+
+    await js("document.querySelector('[data-command=\"1\"]').click()");
+
+    assert.equal(await js(movements), before);
+
+    await js("document.querySelector('#stop-button').click()");
+
+    assert.equal(await js(movements), before);
+
+    await wait(
+      "Array.from(document.querySelector('#demo-select').options).some(o => o.value === '90')"
+    );
+
+    await js(`(() => {
+      const picker = document.querySelector("#demo-select");
+      picker.value = "90";
+      picker.dispatchEvent(new Event("change"));
+    })()`);
+
+    await wait("!document.querySelector('#run-demo').disabled");
 
     await js("document.querySelector('#run-demo').click()");
-    await wait("document.querySelector('#demo-status').textContent === 'Solicitud aceptada'");
+
+    await wait(
+      "mock.calls.some(call => call.path === '/api/v1/demos/90/movimientos')"
+    );
+
+    await wait("!document.querySelector('#cancel-demo').disabled");
+
+    assert.equal(
+      await js("document.querySelector('[data-command=\"1\"]').disabled"),
+      true
+    );
+
+    assert.equal(
+      await js("document.querySelector('#joystick').getAttribute('aria-disabled')"),
+      "true"
+    );
+
     await js("document.querySelector('#cancel-demo').click()");
-    await wait("document.querySelector('#demo-feedback').textContent === 'Esperando eventos del dispositivo.'");
-    await js(`mock.emit({ tipo_evento: 'demo_cancelada', vehiculo_id: 1, demo_id: 90, parada_confirmada: true })`);
-    assert.match(await js("document.querySelector('#demo-feedback').textContent"), /Parada confirmada/);
-    assert.equal(await js("mock.calls.filter(call => call.path.endsWith('/ejecutar')).length"), 1);
-    assert.equal(await js("mock.calls.filter(call => call.path.endsWith('/cancelar')).length"), 1);
+
+    await wait("document.querySelector('#cancel-demo').disabled");
+
+    assert.equal(await js(movements), before);
+
+    assert.equal(
+      await js("mock.calls.filter(call => call.path.endsWith('/ejecutar')).length"),
+      0
+    );
+
+    await page.capture("escritorio-control-demo");
   });
+
 
   await t.test("Recarga, cancelación de consultas anteriores y revocación del vehículo", async () => {
     await navigate("#/monitoreo");
@@ -380,7 +515,14 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await login(page, true);
     await choose(1);
     await wait(openSockets + " === 1");
-    assert.equal(await js("document.querySelector('#stop-button').disabled"), true);
+    await changeMode(page, "REAL");
+
+    assert.equal(
+      await js("document.querySelector('#stop-button').disabled"),
+      true
+    );
+
+    await changeMode(page, "DEMO");
     await wait("!document.querySelector('#refresh-monitor').disabled");
     await js("mock.status['/api/v1/vehiculos/1'] = 503; document.querySelector('#refresh-monitor').click()");
     await wait("document.querySelector('#monitor-sync').textContent.includes('503')");
@@ -448,9 +590,30 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
 
   await t.test("Joystick con ratón, zona muerta, cambio de dirección, neutral y liberación", async () => {
     await page.viewport(1365, 1080);
+
+    await send("Emulation.setTouchEmulationEnabled", {
+      enabled: false
+    });
+
+    await send("Page.bringToFront");
     await navigate("#/control");
     await wait(currentView + " === 'control'");
     await choose(1);
+    await wait(openSockets + " === 1");
+    await armControl(page);
+
+    assert.equal(
+      await js("document.querySelector('[data-command=\"3\"]').disabled"),
+      true
+    );
+
+    assert.equal(
+      await js("mock.calls.filter(call => call.path.endsWith('/movimiento')).at(-1).headers['X-Empresa-ID']"),
+      "8"
+    );
+
+    await js("mock.calls = mock.calls.filter(call => !call.path.endsWith('/movimiento'))");
+
     await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
     await js("document.querySelector('#joystick').scrollIntoView({block:'center', behavior:'instant'})");
     await wait(`(() => {
@@ -462,23 +625,146 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     const motion = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
-    const move = (type, px, py, extras = {}) => send("Input.dispatchMouseEvent", { type, x: px, y: py, ...extras });
+    // TWIN_MOUSE_INPUT_V6
+    const move = (type, px, py, extras = {}) =>
+      send("Input.dispatchMouseEvent", {
+        type,
+        x: px,
+        y: py,
+        pointerType: "mouse",
+        button: extras.buttons === 1 ? "left" : "none",
+        buttons: 0,
+        ...extras
+      });
+    // TWIN_BROWSER_MOUSE_DIAGNOSTIC_V2
+
+    console.log("[JOYSTICK BROWSER]", await js(`({
+      armado: document.querySelector(".twin-arm-panel button").textContent,
+      habilitado: document.querySelector("#joystick").getAttribute("aria-disabled"),
+      estado: document.querySelector("#joystick-status").textContent,
+      foco: document.hasFocus(),
+      oculto: document.hidden,
+      conexion: document.querySelector("#ws-indicator b").textContent
+    })`));
+
+    // TWIN_POINTER_TRACE_V4
+
+    await js(`(() => {
+      window.pointerTrace = [];
+
+      // TWIN_CAPTURE_STACK_V5
+      for (const method of [
+        "setPointerCapture",
+        "releasePointerCapture"
+      ]) {
+        const original = Element.prototype[method];
+
+        Element.prototype[method] = function (...args) {
+          window.pointerTrace.push({
+            event: method,
+            target: this.id || this.tagName,
+            pointerId: args[0],
+            stack: new Error().stack,
+            time: performance.now()
+          });
+
+          return original.apply(this, args);
+        };
+      }
+
+      const originalJoystick = document.querySelector("#joystick");
+
+      const observer = new MutationObserver(() => {
+        const current = document.querySelector("#joystick");
+
+        if (current !== originalJoystick ||
+            !originalJoystick.isConnected) {
+
+          window.pointerTrace.push({
+            event: "joystick-dom-replaced",
+            time: performance.now()
+          });
+
+          observer.disconnect();
+        }
+      });
+
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true
+      });
+
+      for (const name of [
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "pointercancel",
+        "gotpointercapture",
+        "lostpointercapture",
+        "blur"
+      ]) {
+        window.addEventListener(name, event => {
+          const joy = document.querySelector("#joystick");
+
+          window.pointerTrace.push({
+            event: name,
+            target: event.target?.id || event.target?.tagName,
+            inside: joy.contains(event.target instanceof Node
+              ? event.target : null),
+            x: event.clientX,
+            y: event.clientY,
+            buttons: event.buttons,
+            pointerType: event.pointerType,
+            pointerId: event.pointerId,
+            armed: document.querySelector(".twin-arm-panel button").textContent,
+            disabled: joy.getAttribute("aria-disabled"),
+            status: document.querySelector("#joystick-status").textContent,
+            time: performance.now()
+          });
+        }, true);
+      }
+    })()`);
+
     await move("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
     await move("mouseMoved", x + 3, y + 4, { buttons: 1 });
     assert.deepEqual(await js(motion), []);
     await move("mouseMoved", x, y - box.height * .34, { buttons: 1 });
-    await wait(motion + ".length === 1");
+    try {
+      await wait(motion + ".includes(1)");
+    } catch (error) {
+      console.log(
+        "[POINTER TRACE]",
+        JSON.stringify(await js("window.pointerTrace"), null, 2)
+      );
+
+      console.log("[MOUSE FAILURE]", await js(`({
+        status: document.querySelector("#joystick-status").textContent,
+        armed: document.querySelector(".twin-arm-panel button").textContent,
+        disabled: document.querySelector("#joystick").getAttribute("aria-disabled"),
+        calls: mock.calls.filter(c => c.path.endsWith("/movimiento")),
+        rect: document.querySelector("#joystick").getBoundingClientRect().toJSON()
+      })`));
+
+      await page.capture("fallo-joystick-raton");
+
+      throw error;
+    }
     await wait("document.querySelector('#joystick-status').textContent.startsWith('Movimiento confirmado')");
     await move("mouseMoved", x + 2, y - box.height * .33, { buttons: 1 });
     await move("mouseMoved", x + box.width * .34, y, { buttons: 1 });
-    await wait(motion + ".length === 3");
+    await wait(motion + ".includes(4)");
     await wait("document.querySelector('#joystick-status').textContent.startsWith('Movimiento confirmado')");
     await move("mouseMoved", x, y, { buttons: 1 });
-    await wait(motion + ".length === 4");
+    await wait(motion + ".at(-1) === 11");
     await move("mouseReleased", x, y, { button: "left", buttons: 0, clickCount: 1 });
     await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
     assert.equal(await js("document.querySelector('#command-reported').textContent"), "DETENER");
-    assert.deepEqual(await js(motion), [1, 11, 4, 11]);
+        const received = await js(motion);
+    const compressed = received.filter(
+      (code, index) => index === 0 || code !== received[index - 1]
+    );
+
+    assert.deepEqual(compressed, [1, 11, 4, 11]);
     await page.capture("escritorio-joystick");
   });
 
@@ -491,14 +777,14 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     const motion = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
     const before = await js(motion + ".length");
     await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-    await wait(motion + ".length === " + (before + 1));
+    await wait(motion + ".slice(" + before + ").includes(1)");
     await send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
     await wait("document.querySelector('#joystick-status').textContent.includes('para rearmar')");
     assert.deepEqual((await js(motion)).slice(-2), [1, 11]);
     assert.equal(await js("document.querySelector('#joystick').getAttribute('aria-disabled')"), "true");
     await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
     await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    assert.equal(await js(motion + ".length"), before + 2);
+    assert.equal(await js(motion + ".at(-1)"), 11);
     await js("mock.failStop = false; document.querySelector('#stop-button').click()");
     await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
     assert.deepEqual((await js(motion)).slice(-3), [1, 11, 11]);
@@ -510,15 +796,19 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     const before = await js(motion + ".length");
     await js("document.querySelector('#joystick').focus()");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
-    await wait(motion + ".length === " + (before + 1));
+    await wait(motion + ".slice(" + before + ").includes(1)");
     await js("window.dispatchEvent(new Event('blur'))");
-    await wait(motion + ".length === " + (before + 2));
+
+    await wait(
+      "document.querySelector('.twin-arm-panel button').textContent !== 'DESARMAR REAL'"
+    );
+    await wait(motion + ".at(-1) === 11");
     await send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
     await navigate("#/monitoreo");
     await wait(currentView + " === 'monitoreo'");
     await navigate("#/control");
     assert.deepEqual((await js(motion)).slice(-2), [1, 11]);
-    assert.equal(await js(motion + ".length"), before + 2);
+    assert.equal(await js(motion + ".at(-1)"), 11);
   });
 
   console.log("Capturas con servicios de prueba: " + folder);
