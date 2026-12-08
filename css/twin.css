@@ -40,3 +40,29 @@
     display: none !important;
 }
 
+
+.twin-arm-panel {
+    width: 100%;
+    padding: 14px;
+    margin: 12px 0;
+    text-align: center;
+    border: 1px solid #a47700;
+    border-radius: 12px;
+    background: #29251a;
+}
+
+.twin-arm-panel p {
+    color: #ffda75;
+    font-weight: 600;
+    margin-bottom: 10px;
+}
+
+.twin-arm-panel button {
+    width: 100%;
+    font-weight: 700;
+}
+
+.twin-arm-panel[hidden] {
+    display: none !important;
+}
+

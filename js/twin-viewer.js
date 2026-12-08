@@ -39,7 +39,7 @@ const description = document.getElementById("twin-mode-description");
 demoButton.onclick = () => setTwinMode("DEMO");
 realButton.onclick = () => setTwinMode("REAL");
 
-document.addEventListener("twin:mode", event => {
+document.addEventListener("twin:mode", event => { motion.pose = initialPose();
     motion.stop();
 
     const real = event.detail.mode === "REAL";
@@ -53,7 +53,7 @@ document.addEventListener("twin:mode", event => {
         : "btn btn-outline-warning";
 
     description.textContent = real
-        ? "Observacion WSS - Control fisico desarmado"
+        ? "REAL - Consulta el estado de armado junto al joystick"
         : "Simulacion local - Sin movimientos fisicos";
 
     status.textContent = real
@@ -99,6 +99,7 @@ const controls=document.querySelector('#twin-buttons');for(const cmd of commands
  new ResizeObserver(()=>{if(host.clientWidth&&host.clientHeight){renderer.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/host.clientHeight;camera.updateProjectionMatrix();}}).observe(host);
  let last=performance.now();function frame(now){requestAnimationFrame(frame);const dt=(now-last)/1000;last=now;if(!host.clientWidth||document.hidden){motion.stop();return;}motion.step(now,dt);twin.update(motion.pose);orbit.update();renderer.render(scene,camera);}requestAnimationFrame(frame);status.textContent='DEMO local Â· Listo Â· Sin telemetria';
 }catch(error){status.textContent='Visor no disponible: '+error.message;}
+
 
 
 

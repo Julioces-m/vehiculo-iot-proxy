@@ -3,56 +3,130 @@
 let mode = "DEMO";
 let vehicleId = null;
 let connected = false;
+let presence = null;
+let apiReady = false;
 let lastTimestamp = 0;
 
 const seen = new Set();
+
+function emit(name, detail = {}) {
+    document.dispatchEvent(
+        new CustomEvent(name, { detail })
+    );
+}
 
 export function getTwinMode() {
     return mode;
 }
 
+export function getTwinLink() {
+    return {
+        mode,
+        vehicleId,
+        connected,
+        presence,
+        apiReady
+    };
+}
+
+function notifyLink() {
+    emit("twin:link", getTwinLink());
+
+    if (mode === "REAL" &&
+        (!connected || presence !== true || !apiReady)) {
+        emit("twin:stop");
+    }
+}
+
+export function setTwinApiAvailable(value) {
+    const next = value === true;
+
+    if (apiReady === next) return;
+
+    apiReady = next;
+    notifyLink();
+}
+
 export function setTwinMode(next) {
     if (!["DEMO", "REAL"].includes(next)) return;
+    if (mode === next) return;
+
+    const change = new CustomEvent("twin:before-mode", {
+        detail: { previous: mode, next },
+        cancelable: true
+    });
+
+    if (!document.dispatchEvent(change)) return;
 
     mode = next;
+    lastTimestamp = Date.now();
 
-    document.dispatchEvent(new CustomEvent("twin:mode", {
-        detail: { mode }
-    }));
+    emit("twin:mode", { mode });
 }
 
 export function setTwinConnection(id, status) {
     const next = status === "connected";
+    const changed = vehicleId !== id || connected !== next;
 
-    if (vehicleId !== id || connected !== next) {
-        seen.clear();
-        lastTimestamp = Date.now();
-
-        document.dispatchEvent(new CustomEvent("twin:stop"));
-    }
+    if (vehicleId !== id) seen.clear();
 
     vehicleId = id;
     connected = next;
+
+    if (changed || !connected) {
+        presence = null;
+        lastTimestamp = Date.now();
+        notifyLink();
+    }
+}
+
+function setPresence(value) {
+    const next =
+        value === true || value === 1 ? true :
+        value === false || value === 0 ? false :
+        null;
+
+    if (presence === next) return;
+
+    presence = next;
+    notifyLink();
 }
 
 export function receiveTwinEvent(event) {
-    if (mode !== "REAL" || !connected) return false;
+    if (!connected) return false;
     if (Number(event?.vehiculo_id) !== vehicleId) return false;
 
-    if ([
-        "dispositivo_desconectado",
-        "demo_error",
-        "demo_cancelada",
-        "demo_fin"
-    ].includes(event.tipo_evento)) {
-        document.dispatchEvent(new CustomEvent("twin:stop"));
+    const type = event.tipo_evento;
+
+    if (type === "conexion_inicial") {
+        if (Number(event.estado?.id_vehiculo) === vehicleId) {
+            setPresence(event.estado.conectado);
+        }
+
+        // No reproducir el ultimo movimiento registrado.
         return false;
     }
 
-    if (event.tipo_evento !== "movimiento_individual") {
+    if (type === "dispositivo_conectado") {
+        if (event.conectado === true || event.conectado === 1) {
+            setPresence(true);
+        }
         return false;
     }
 
+    if (type === "dispositivo_desconectado") {
+        setPresence(false);
+        return false;
+    }
+
+    if (mode !== "REAL") return false;
+
+    if (["demo_error", "demo_cancelada", "demo_fin"].includes(type)) {
+        emit("twin:stop");
+        return false;
+    }
+
+    if (type !== "movimiento_individual") return false;
     if (event.estado !== "ejecutado") return false;
 
     const code = Number(event.codigo);
@@ -79,9 +153,12 @@ export function receiveTwinEvent(event) {
 
     const age = Date.now() - timestamp;
 
-    if (code !== 11 &&
-        (timestamp < lastTimestamp || age > 5000 || age < -2000)) {
-        return false;
+    if (code !== 11) {
+        if (!apiReady || presence !== true) return false;
+
+        if (timestamp < lastTimestamp ||
+            age > 5000 ||
+            age < -2000) return false;
     }
 
     seen.add(event.id_orden);
@@ -92,14 +169,16 @@ export function receiveTwinEvent(event) {
 
     lastTimestamp = Math.max(lastTimestamp, timestamp);
 
-    document.dispatchEvent(new CustomEvent("twin:remote", {
-        detail: {
-            command,
-            duration: 500,
-            estimated: true,
-            eventAge: age
-        }
-    }));
+    if (code === 11) {
+        emit("twin:stop");
+    }
+
+    emit("twin:remote", {
+        command,
+        duration: 500,
+        estimated: true,
+        eventAge: age
+    });
 
     return true;
 }
