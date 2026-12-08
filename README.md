@@ -50,3 +50,96 @@ La zona muerta radial se define en `CONFIG.JOYSTICK_DEAD_ZONE` como fracción de
 El joystick envía una orden por dirección. Un cambio requiere DETENER confirmado antes de emitir la siguiente dirección. Al neutralizar, soltar, cancelar un puntero, perder captura o interrumpir un gesto activo se intenta una única parada. Navegar sin una interacción activa no genera ninguna orden. El botón DETENER puede interrumpir una orden pendiente.
 
 Se guarda una marca local por unidad hasta comprobar la parada. Si el ACK falta o una orden anterior sigue sin poder ordenarse respecto de DETENER, el joystick y los movimientos quedan bloqueados y el operador debe pulsar DETENER para obtener un ACK nuevo. El navegador no repite movimientos inciertos. La marca de la pestaña y el ACK son ayudas de operación. Una pérdida de red, una solicitud HTTP que llega tarde o el cierre del navegador pueden impedir verificar la parada. El paro físico y el comportamiento del firmware se validan en banco.
+
+---
+
+## Practica 5.4 - Gemelo digital
+
+### Autor
+
+Julio Cesar Meneses
+Ingenieria en Sistemas Computacionales
+
+### Descripcion
+
+Gemelo digital tridimensional articulado de la excavadora
+970 TOP, integrado en la plataforma CONTROL existente.
+
+### Funcionalidades
+
+- Modelo tridimensional personalizado con Three.js.
+- Control mediante joystick y botones individuales.
+- Reconocimiento de manos con MediaPipe Tasks Vision.
+- Calibracion neutral y control por gestos.
+- Modos DEMO y REAL.
+- Secuencias virtuales obtenidas desde RDS.
+- Sincronizacion mediante eventos WebSocket.
+- Validacion de comandos y permisos.
+- Detencion prioritaria y proteccion ante desconexion.
+- Interfaz responsiva para escritorio y dispositivos moviles.
+
+### Tecnologias
+
+HTML5, CSS3, Bootstrap 5, JavaScript ES Modules,
+Three.js, MediaPipe, Python FastAPI, AWS EC2,
+MySQL RDS, REST, HTTPS y WSS.
+
+### Organizacion
+
+- assets/css/: hojas de estilos.
+- assets/js/: modulos JavaScript.
+- assets/js/modalities/: modalidades de control.
+- assets/models/: modelos de reconocimiento.
+- assets/vendor/: dependencias externas.
+- assets/favicon/: identidad visual.
+- docs/: documentacion tecnica.
+- tests/: pruebas automatizadas.
+- licenses/: licencias de terceros.
+- scripts/: herramientas de desarrollo.
+
+### Ejecucion local
+
+    npm ci
+    python scripts/serve.py
+
+Abrir http://localhost:5500/
+
+### Pruebas
+
+    node --test
+
+Resultados registrados:
+
+- Frontend: 133 pruebas aprobadas, 0 fallidas.
+- Backend: 79 pruebas aprobadas anteriormente.
+- Total acumulado: 212 pruebas automatizadas.
+
+### Seguridad y limitaciones
+
+DEMO no genera movimientos fisicos.
+
+REAL requiere autenticacion, permisos y armado explicito.
+La pose tridimensional es estimada mediante eventos de
+ejecucion, no una medicion directa mediante sensores.
+
+Las nuevas modalidades de vision funcionan en DEMO.
+
+Las secuencias fisicas permanecen deshabilitadas.
+
+Pendientes: integracion de sensores y voz, comparacion
+dimensional final de seis vistas y calibracion fisica
+de velocidades.
+
+### Infraestructura
+
+API:
+https://excavadora-iot-backend-bridge.vercel.app
+
+WebSocket:
+wss://excavadora-iot-backend-bridge.vercel.app/api/ws
+
+### Publicacion
+
+GitHub Pages aloja exclusivamente el frontend.
+Los servicios REST y WSS permanecen en la infraestructura
+existente.
