@@ -1,5 +1,5 @@
 import { receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
-import { api } from "./api.js?v=54-demos-v3";
+import { api } from "./api.js?v=54-demos-v4";
 import { bindAuthentication } from "./authentication.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";

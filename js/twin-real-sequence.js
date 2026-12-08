@@ -35,11 +35,28 @@ export function createRealSequence({
 
         run.stopPromise = (async () => {
             try {
-                await api.cancelDemo(
+                // TWIN_SCOPED_CANCEL_CLIENT_V1
+                if (!run.executionId) {
+                    return;
+                }
+
+                const response = await api.cancelExecution(
                     run.vehicleId,
+                    run.executionId,
                     run.companyId,
                     { keepalive: true }
                 );
+
+                if (
+                    response?.status !== "cancelacion_solicitada" ||
+                    response.execution_id !== run.executionId
+                ) {
+                    throw new Error(
+                        "Cancelacion no acreditada"
+                    );
+                }
+
+                if (active !== run) return;
 
                 onStatus(
                     "Cancelacion solicitada",

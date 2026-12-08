@@ -1,4 +1,4 @@
-﻿import { CONFIG } from "./config.js";
+import { CONFIG } from "./config.js";
 
 const REFRESH_KEY = "vehiculo_iot_refresh_token";
 let accessToken;
@@ -168,7 +168,16 @@ export const api = {
   runDemo: (demoId, companyId, options) => request(
     `/api/v1/demos/${demoId}/ejecutar`, forCompany({ ...options, method: "POST" }, companyId)
   ),
-  renewDemo: (vehicleId, executionId, companyId, options) => request(
+    cancelExecution: (vehicleId, executionId, companyId, options) =>
+        request(
+            `/api/v1/demos/vehiculo/${vehicleId}/cancelar/${encodeURIComponent(executionId)}`,
+            forCompany(
+                { ...options, method: "POST" },
+                companyId
+            )
+        ),
+
+    renewDemo: (vehicleId, executionId, companyId, options) => request(
     `/api/v1/demos/vehiculo/${vehicleId}/renovar/${encodeURIComponent(executionId)}`,
     forCompany({
       ...options,
@@ -180,5 +189,3 @@ export const api = {
     `/api/v1/demos/vehiculo/${vehicleId}/cancelar`, forCompany({ ...options, method: "POST" }, companyId)
   )
 };
-
-
