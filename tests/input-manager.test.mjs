@@ -202,3 +202,62 @@ test("Una nueva modalidad invalida tokens anteriores", () => {
 
   f.manager.release();
 });
+
+test("Heartbeat no genera movimientos", () => {
+  const f = fixture();
+  const token = f.manager.acquire("vision");
+
+  assert.equal(
+    f.manager.heartbeat("vision", token),
+    true
+  );
+
+  assert.deepEqual(f.commands, [11]);
+
+  f.manager.release();
+});
+
+test("Heartbeat rechaza otra modalidad y tokens antiguos", () => {
+  const f = fixture();
+  const token = f.manager.acquire("vision");
+
+  assert.equal(
+    f.manager.heartbeat("sensors", token),
+    false
+  );
+
+  f.manager.release();
+
+  assert.equal(
+    f.manager.heartbeat("vision", token),
+    false
+  );
+});
+
+test("Heartbeat sin nuevos fotogramas termina en STOP", async () => {
+  const f = fixture(30);
+
+  const token = f.manager.acquire("vision");
+
+  f.manager.heartbeat("vision", token);
+
+  await wait(100);
+
+  assert.equal(f.manager.isBusy(), false);
+  assert.equal(f.commands.at(-1), 11);
+});
+
+test("Heartbeat no autoriza entradas en REAL", () => {
+  const f = fixture();
+
+  const token = f.manager.acquire("vision");
+
+  f.real();
+
+  assert.equal(
+    f.manager.heartbeat("vision", token),
+    false
+  );
+
+  f.manager.release();
+});

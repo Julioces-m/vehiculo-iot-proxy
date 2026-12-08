@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="./assets/css/styles.css">
   <link rel="stylesheet" href="./assets/css/twin.css">
   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+  <link rel="stylesheet" href="./assets/css/modalities.css">
 </head>
 <body>
   <section class="auth-screen" id="login-screen" aria-labelledby="login-title">
@@ -100,6 +101,134 @@
           <div id="twin-buttons"></div>
           <button type="button" class="btn btn-outline-secondary" id="twin-reset">Restablecer pose visual</button>
           <button type="button" class="btn btn-outline-secondary" id="twin-full">Pantalla completa</button>
+        </article>
+        <!-- MODALIDADES DE CONTROL -->
+        <article class="panel modalities-panel"
+                 id="modalities-panel"
+                 aria-labelledby="modalities-title">
+
+          <h2 id="modalities-title">
+            Modalidades de control
+          </h2>
+
+          <p class="microcopy">
+            Las nuevas modalidades funcionan exclusivamente en DEMO.
+          </p>
+
+          <nav class="modality-selector"
+               aria-label="Modalidades de entrada">
+
+            <button type="button"
+                    class="btn btn-warning"
+                    id="modality-manual">
+              Joystick
+            </button>
+
+            <button type="button"
+                    class="btn btn-outline-secondary"
+                    id="modality-vision">
+              Gestos
+            </button>
+
+            <button type="button"
+                    class="btn btn-outline-secondary"
+                    disabled>
+              Sensores
+            </button>
+
+            <button type="button"
+                    class="btn btn-outline-secondary"
+                    disabled>
+              Voz IA
+            </button>
+          </nav>
+
+          <section id="vision-panel" hidden
+                   aria-labelledby="vision-title">
+
+            <h3 id="vision-title">
+              5.1 Vision por computadora
+            </h3>
+
+            <div class="vision-layout">
+
+              <div>
+                <div class="vision-camera">
+                  <video id="vision-video"
+                         autoplay muted playsinline></video>
+
+                  <canvas id="vision-canvas"
+                          aria-label="Puntos anatomicos de las manos">
+                  </canvas>
+                </div>
+
+                <div class="vision-actions">
+                  <button type="button"
+                          class="btn btn-outline-warning"
+                          id="vision-start">
+                    Iniciar camara
+                  </button>
+
+                  <button type="button"
+                          class="btn btn-outline-secondary"
+                          id="vision-calibrate" disabled>
+                    Calibrar
+                  </button>
+
+                  <button type="button"
+                          class="btn btn-warning"
+                          id="vision-arm" disabled>
+                    Habilitar gestos
+                  </button>
+
+                  <button type="button"
+                          class="btn btn-danger"
+                          id="vision-stop">
+                    DETENER
+                  </button>
+
+                  <button type="button"
+                          class="btn btn-outline-secondary"
+                          id="vision-close">
+                    Cerrar camara
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <dl class="vision-readout">
+                  <div>
+                    <dt>Manos detectadas</dt>
+                    <dd id="vision-hands">0</dd>
+                  </div>
+
+                  <div>
+                    <dt>Calibracion</dt>
+                    <dd id="vision-calibration">Pendiente</dd>
+                  </div>
+
+                  <div>
+                    <dt>Comando interpretado</dt>
+                    <dd id="vision-command">DETENER</dd>
+                  </div>
+
+                  <div>
+                    <dt>Estado</dt>
+                    <dd id="vision-state" role="status">
+                      DESARMADO
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+            </div>
+
+            <details class="vision-diagnostics">
+              <summary>Diagnostico de gestos</summary>
+              <pre id="vision-diagnostics"></pre>
+            </details>
+
+          </section>
         </article>
         <div class="main-grid">
           <article class="panel control-panel">

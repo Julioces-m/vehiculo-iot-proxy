@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Practica 5.4 - Gestor de entradas multimodales.
  *
  * Una sola modalidad auxiliar puede tener el control.
@@ -108,6 +108,24 @@ export function createInputManager({
     release("Entrada caducada");
   }
 
+  // TWIN_INPUT_HEARTBEAT_V1
+
+  function heartbeat(source, token) {
+    if (
+      getMode() !== "DEMO" ||
+      owner === "manual" ||
+      source !== owner ||
+      token !== generation
+    ) return false;
+
+    lastInput = now();
+
+    clearTimer();
+    timer = setTimeout(expire, timeoutMs);
+
+    return true;
+  }
+
   function submit(source, token, code) {
     if (getMode() !== "DEMO") {
       release("Modo no autorizado");
@@ -148,6 +166,7 @@ export function createInputManager({
 
   return {
     acquire,
+    heartbeat,
     submit,
     release,
     snapshot,

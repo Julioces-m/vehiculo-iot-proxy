@@ -1,3 +1,6 @@
+import { bindModalityPanel } from "./modalities/modality-panel.js";
+// TWIN_MODALITY_PANEL_V1
+
 import { receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
 import { api } from "./api.js?v=54-demos-v4";
 import { bindAuthentication } from "./authentication.js";
@@ -22,6 +25,8 @@ console.info("[API54]", {
 });
 
 const control = createControl(api, { confirmMovement, onDenied });
+
+const modalities = bindModalityPanel(control.inputManager);
 let route;
 let adminSection;
 let session;

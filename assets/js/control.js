@@ -1,3 +1,6 @@
+import { createInputManager } from "./modalities/input-manager.js";
+// TWIN_MULTIMODAL_CONTROL_V1
+
 import { runLocalSequence } from "./twin-sequences.js";
 import { LOCAL_COMMANDS, sendLocalCommand } from "./twin-bridge.js";
 
@@ -310,6 +313,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function joystickAvailable() {
+    if (inputManager.isBusy()) return false;
     if (!isDemo() && (!armed || !realReady())) return false;
     const state = motion?.snapshot();
     return Boolean(motion && permits(STOP) && DIRECTIONS.some(permits)
@@ -382,6 +386,52 @@ export function createControl(api, { confirmMovement, onDenied }) {
       renderControls();
     }
   });
+
+  const inputManager = createInputManager({
+    getMode: getTwinMode,
+
+    dispatch: sendLocalCommand,
+
+    canAcquire: () => {
+      const state = motion?.snapshot();
+
+      return Boolean(
+        isDemo() &&
+        motion &&
+        !document.hidden &&
+        !document.querySelector('[data-view="control"]').hidden &&
+        !document.getElementById("dashboard").hidden &&
+        !order &&
+        !sequenceBusy() &&
+        !state.active &&
+        !state.moving &&
+        !state.stopping &&
+        !state.latched
+      );
+    },
+
+    onChange(state) {
+      renderControls();
+
+      document.dispatchEvent(
+        new CustomEvent("modality:state", {
+          detail: state
+        })
+      );
+    }
+  });
+
+  function releaseAuxiliary(reason) {
+    if (inputManager.isBusy()) {
+      inputManager.release(reason);
+    }
+
+    document.dispatchEvent(
+      new CustomEvent("modality:interrupt", {
+        detail: { reason }
+      })
+    );
+  }
 
   function sequenceBusy() {
     return Boolean(
@@ -505,11 +555,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
         || (!isDemo() && code !== STOP && (!armed || !realReady()))
         || (code === STOP
         ? Boolean(state?.stopping || order?.code === STOP)
-        : Boolean(order || joystickBusy || sequenceBusy()));
+        : Boolean(order || joystickBusy || sequenceBusy() || inputManager.isBusy()));
     }
     picker.disabled =
       demoCatalog().length === 0 || sequenceBusy();
-    run.disabled = !canExecuteDemo() || !picker.value || Boolean(sequenceBusy() || order || joystickBusy)
+    run.disabled = !canExecuteDemo() || !picker.value || Boolean(sequenceBusy() || order || joystickBusy || inputManager.isBusy())
       || (!isDemo() && (!armed || !realReady()));
     cancel.disabled = isDemo()
       ? !localDemoController
@@ -535,6 +585,10 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
   function setContext(next, notice, force = false) {
     const contextChanged = force || next !== current;
+
+    if (contextChanged) {
+      releaseAuxiliary("Cambio de contexto");
+    }
 
     if (contextChanged) {
       cancelLocalDemo();
@@ -594,7 +648,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function sendCommand(context, code) {
-    if (code !== STOP && sequenceBusy()) {
+    if (code !== STOP && (sequenceBusy() || inputManager.isBusy())) {
       return Promise.resolve({ rejected: true });
     }
 
@@ -698,6 +752,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
   function handleButton(button) {
     if (Number(button.dataset.command) === STOP) {
+      releaseAuxiliary("DETENER manual");
+    } else if (inputManager.isBusy()) {
+      return;
+    }
+    if (Number(button.dataset.command) === STOP) {
       cancelLocalDemo();
 
       if (realSequence.isRunning()) {
@@ -785,6 +844,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   });
 
   document.addEventListener("twin:before-mode", event => {
+    releaseAuxiliary("Cambio de modo DEMO/REAL");
     if (localDemoController) {
       event.preventDefault();
       cancelLocalDemo();
@@ -812,6 +872,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   });
 
   function interruptAll() {
+    releaseAuxiliary("Interaccion interrumpida");
     cancelLocalDemo();
     joystick.stop();
 
@@ -830,6 +891,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   return {
     setContext,
     onEvent,
-    interrupt: interruptAll
+    interrupt: interruptAll,
+    inputManager
   };
 }

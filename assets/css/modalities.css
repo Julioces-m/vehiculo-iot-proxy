@@ -1,0 +1,100 @@
+﻿.modalities-panel {
+  margin-block: 1rem;
+}
+
+.modality-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem;
+  margin-block: 1rem;
+}
+
+.modality-selector button {
+  flex: 1 1 130px;
+  min-height: 44px;
+}
+
+.vision-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.vision-camera {
+  position: relative;
+  overflow: hidden;
+  background: #0b1016;
+  border: 1px solid #374151;
+  border-radius: .75rem;
+  aspect-ratio: 16 / 9;
+}
+
+.vision-camera video,
+.vision-camera canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.vision-camera video {
+  transform: scaleX(-1);
+}
+
+.vision-camera canvas {
+  pointer-events: none;
+}
+
+.vision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-block: .75rem;
+}
+
+.vision-actions button {
+  flex: 1 1 130px;
+  min-height: 44px;
+}
+
+.vision-readout {
+  display: grid;
+  align-content: start;
+  gap: .75rem;
+}
+
+.vision-readout dt {
+  color: #94a3b8;
+  font-size: .8rem;
+}
+
+.vision-readout dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.vision-diagnostics {
+  margin-top: 1rem;
+}
+
+.vision-diagnostics pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+  background: #111827;
+  padding: 1rem;
+  border-radius: .5rem;
+}
+
+#vision-command {
+  color: #eab308;
+  font-size: 1.3rem;
+}
+
+@media (max-width: 768px) {
+  .vision-layout {
+    grid-template-columns: 1fr;
+  }
+}

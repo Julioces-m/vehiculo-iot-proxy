@@ -1,0 +1,209 @@
+﻿import { getTwinMode } from "../twin-sync.js";
+
+export function bindModalityPanel(manager) {
+  const get = id => document.getElementById(id);
+
+  const manual = get("modality-manual");
+  const vision = get("modality-vision");
+  const panel = get("vision-panel");
+
+  let controller = null;
+  let loading = false;
+  let selected = "manual";
+  let generation = 0;
+
+  function renderSelection() {
+    const demo = getTwinMode() === "DEMO";
+
+    panel.hidden = selected !== "vision" || !demo;
+
+    vision.disabled = !demo;
+
+    manual.className = selected === "manual"
+      ? "btn btn-warning"
+      : "btn btn-outline-secondary";
+
+    vision.className = selected === "vision"
+      ? "btn btn-warning"
+      : "btn btn-outline-secondary";
+
+    manual.setAttribute(
+      "aria-pressed",
+      String(selected === "manual")
+    );
+
+    vision.setAttribute(
+      "aria-pressed",
+      String(selected === "vision")
+    );
+  }
+
+  function renderVision(state) {
+    get("vision-hands").textContent = state.hands;
+
+    get("vision-command").textContent =
+      state.command || "DETENER";
+
+    get("vision-calibration").textContent =
+      state.calibrated
+        ? "Referencia neutral lista"
+        : state.calibration || "Pendiente";
+
+    get("vision-state").textContent =
+      (state.armed ? "ARMADO - " : "DESARMADO - ") +
+      state.message;
+
+    get("vision-diagnostics").textContent =
+      Array.isArray(state.diagnostics)
+        ? state.diagnostics.join("\n")
+        : String(state.diagnostics ?? "");
+
+    get("vision-start").disabled =
+      state.running || state.starting;
+
+    get("vision-calibrate").disabled =
+      !state.running || state.collecting;
+
+    get("vision-arm").disabled =
+      !state.running ||
+      !state.calibrated ||
+      state.armed;
+
+    get("vision-close").disabled =
+      !state.running && !state.starting;
+  }
+
+  function selectManual(reason = "Joystick seleccionado") {
+    generation++;
+
+    selected = "manual";
+
+    controller?.close(reason);
+
+    if (manager.snapshot().owner === "vision") {
+      manager.release(reason);
+    }
+
+    renderSelection();
+  }
+
+  function selectVision() {
+    if (getTwinMode() !== "DEMO") return;
+
+    selected = "vision";
+
+    renderSelection();
+  }
+
+  async function startVision() {
+    if (
+      selected !== "vision" ||
+      getTwinMode() !== "DEMO" ||
+      loading ||
+      document.hidden
+    ) return;
+
+    loading = true;
+
+    const attempt = generation;
+
+    get("vision-start").disabled = true;
+    get("vision-state").textContent =
+      "Cargando modulo de vision";
+
+    try {
+      const { createVisionController } = await import(
+        "./vision/vision-controller.js"
+      );
+
+      if (
+        generation !== attempt ||
+        selected !== "vision" ||
+        getTwinMode() !== "DEMO"
+      ) return;
+
+      if (!controller) {
+        controller = createVisionController({
+          video: get("vision-video"),
+          canvas: get("vision-canvas"),
+          manager,
+          onState: renderVision
+        });
+      }
+
+      await controller.start();
+
+    } catch (error) {
+      get("vision-state").textContent =
+        "Error: " + error.message;
+
+    } finally {
+      loading = false;
+
+      if (controller) controller.publish();
+      else get("vision-start").disabled = false;
+    }
+  }
+
+  manual.addEventListener("click", () => selectManual());
+
+  vision.addEventListener("click", selectVision);
+
+  get("vision-start").addEventListener(
+    "click",
+    () => void startVision()
+  );
+
+  get("vision-calibrate").addEventListener(
+    "click",
+    () => controller?.calibrate()
+  );
+
+  get("vision-arm").addEventListener("click", () => {
+    if (
+      selected === "vision" &&
+      getTwinMode() === "DEMO"
+    ) {
+      controller?.arm();
+    }
+  });
+
+  get("vision-stop").addEventListener(
+    "click",
+    () => controller?.stop()
+  );
+
+  get("vision-close").addEventListener(
+    "click",
+    () => controller?.close()
+  );
+
+  document.addEventListener(
+    "modality:interrupt",
+    event => {
+      selectManual(
+        event.detail?.reason || "Control interrumpido"
+      );
+    }
+  );
+
+  document.addEventListener("twin:mode", () => {
+    selectManual("Cambio de modo");
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      selectManual("Pestana oculta");
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    selectManual("Pagina cerrada");
+  });
+
+  renderSelection();
+
+  return {
+    close: selectManual
+  };
+}
