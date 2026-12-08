@@ -126,7 +126,22 @@ export function receiveTwinEvent(event) {
         return false;
     }
 
-    if (type !== "movimiento_individual") return false;
+    // TWIN_DEMO_WSS_V1
+
+    if (type === "demo_inicio") {
+        emit("twin:stop");
+        return false;
+    }
+
+    if (type === "demo_detener") {
+        emit("twin:stop");
+        return false;
+    }
+
+    if (![
+        "movimiento_individual",
+        "demo_movimiento"
+    ].includes(type)) return false;
     if (event.estado !== "ejecutado") return false;
 
     const code = Number(event.codigo);
@@ -182,4 +197,5 @@ export function receiveTwinEvent(event) {
 
     return true;
 }
+
 
