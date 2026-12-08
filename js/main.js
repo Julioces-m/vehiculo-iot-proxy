@@ -1,4 +1,4 @@
-import { api } from "./api.js";
+﻿import { api } from "./api.js";
 import { bindAuthentication } from "./authentication.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";
@@ -75,6 +75,18 @@ function startSocket(context) {
     },
     onMessage(event) {
       if (selection !== context || !context.detail) return;
+      console.info("[IoT WSS]", {
+          tipo_evento: event.tipo_evento,
+          vehiculo_id: event.vehiculo_id,
+          conectado: event.conectado,
+          estado: event.estado,
+          codigo: event.codigo,
+          id_orden: event.id_orden,
+          timestamp: event.timestamp,
+          duracion: event.duracion,
+          duracion_ms: event.duracion_ms
+      });
+
       if (event.tipo_evento === "dispositivo_conectado" && event.conectado === true) connectivity.setDevice(true);
       if (event.tipo_evento === "dispositivo_desconectado" && event.conectado === false) connectivity.setDevice(false);
       const confirmed = confirmMovement(event);
@@ -254,3 +266,4 @@ startNavigation((nextRoute, section) => {
 
 const authentication = bindAuthentication(api, { signedIn, signedOut });
 authentication.restore();
+

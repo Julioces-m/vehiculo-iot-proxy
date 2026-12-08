@@ -1,3 +1,7 @@
+﻿import { LOCAL_COMMANDS, sendLocalCommand } from "./twin-bridge.js";
+
+const TWIN_LOCAL_ONLY = true;
+
 import { CONFIG } from "./config.js";
 import { bindJoystick } from "./joystick-input.js";
 import { createJoystickMotion } from "./joystick-motion.js";
@@ -37,6 +41,15 @@ export function createControl(api, { confirmMovement, onDenied }) {
   const allowed = permission => hasPermission(current?.user, permission, company());
 
   function commandCatalog() {
+    if (TWIN_LOCAL_ONLY) {
+        return Object.entries(LOCAL_COMMANDS).map(
+            ([codigo, nombre]) => ({
+                codigo: Number(codigo),
+                nombre,
+                activo: 1
+            })
+        );
+    }
     if (!current?.detail || !allowed("vehiculos.controlar")) return [];
     // El panel mantiene el bloqueo conservador de soporte administrativo.
     if (isAdministrator(current.user)
@@ -59,6 +72,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     deadZone >= 0 && deadZone < 1 ? deadZone : 0.22);
 
   function demoCatalog() {
+    if (TWIN_LOCAL_ONLY) return [];
     return (current?.detail?.demos ?? []).filter(row => Number(row.activo ?? row.activa) === 1);
   }
 
@@ -112,9 +126,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
     }
     current = next;
     if (contextChanged) {
-      motion = next ? createJoystickMotion({
-        initiallyLatched: rememberLatch(next),
-        remember: unsafe => rememberLatch(next, unsafe),
+      motion = (TWIN_LOCAL_ONLY || next) ? createJoystickMotion({
+        initiallyLatched: TWIN_LOCAL_ONLY ? false : rememberLatch(next),
+        remember: unsafe => { if (!TWIN_LOCAL_ONLY) rememberLatch(next, unsafe); },
         send: code => sendCommand(next, code),
         permits: code => next === current && permits(code),
         changed(state, status) {
@@ -134,7 +148,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       ? !commandCatalog().length ? "El backend no acredita permiso de control para esta unidad."
         : demoCatalog().length && !canExecuteDemo() ? "La sesión puede consultar las demos. La ejecución requiere permiso." : ""
       : "Selecciona un vehículo autorizado para habilitar los controles.");
-    tell("control-access", text);
+    tell("control-access", TWIN_LOCAL_ONLY ? "DEMO local - Sin movimientos fisicos" : text);
     for (const button of buttons) {
       const row = commandCatalog().find(command => Number(command.codigo) === Number(button.dataset.command));
       button.title = row?.nombre ?? (button.dataset.command === "11" ? "DETENER no disponible en el catálogo autorizado" : "");
@@ -143,6 +157,19 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function sendCommand(context, code) {
+    if (TWIN_LOCAL_ONLY) {
+        const ok = sendLocalCommand(code);
+        tell("command-requested", LOCAL_COMMANDS[code] || "Desconocido");
+        tell("command-accepted", ok ? "Simulacion local" : "Rechazado");
+        tell("command-reported", "Sin ejecucion fisica");
+        tell("command-feedback", ok ? "DEMO local" : "Visor no disponible");
+
+        return Promise.resolve({
+            confirmed: ok,
+            rejected: !ok,
+            timestamp: new Date().toISOString()
+        });
+    }
     const command = commandCatalog().find(row => Number(row.codigo) === code);
     if (!context || context !== current || !command) return Promise.resolve({ rejected: true });
     const action = { code, result: null };
@@ -217,6 +244,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   async function changeDemo(action) {
+    if (TWIN_LOCAL_ONLY) return;
     const context = current;
     const demo = demoCatalog().find(row => String(row.id_demo) === picker.value);
     if (!context || !canExecuteDemo() || (action === "run" && (!demo || run.disabled))
@@ -255,6 +283,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function onEvent(event) {
+    if (TWIN_LOCAL_ONLY) return;
     if (!current || Number(event?.vehiculo_id) !== current.vehicle.id_vehiculo) return;
     const type = event.tipo_evento;
     if (!["demo_inicio", "demo_movimiento", "demo_detener", "demo_cancelada", "demo_fin", "demo_error"].includes(type)) return;
@@ -293,3 +322,4 @@ export function createControl(api, { confirmMovement, onDenied }) {
   cancel.addEventListener("click", () => changeDemo("cancel"));
   return { setContext, onEvent, interrupt: joystick.stop };
 }
+
