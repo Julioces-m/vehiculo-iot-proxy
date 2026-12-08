@@ -313,7 +313,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function joystickAvailable() {
-    if (inputManager.isBusy()) return false;
+    if (selectedModality !== "manual" || inputManager.isBusy()) return false;
     if (!isDemo() && (!armed || !realReady())) return false;
     const state = motion?.snapshot();
     return Boolean(motion && permits(STOP) && DIRECTIONS.some(permits)
@@ -387,12 +387,22 @@ export function createControl(api, { confirmMovement, onDenied }) {
     }
   });
 
+  // TWIN_EXCLUSIVE_CONTROL_V2
+
+  let selectedModality = "manual";
+
+  document.addEventListener("modality:selection", event => {
+    selectedModality = event.detail.source;
+    renderControls();
+  });
+
   const inputManager = createInputManager({
     getMode: getTwinMode,
 
     dispatch: sendLocalCommand,
 
-    canAcquire: () => {
+    canAcquire: source => {
+      if (selectedModality !== source) return false;
       const state = motion?.snapshot();
 
       return Boolean(
@@ -555,11 +565,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
         || (!isDemo() && code !== STOP && (!armed || !realReady()))
         || (code === STOP
         ? Boolean(state?.stopping || order?.code === STOP)
-        : Boolean(order || joystickBusy || sequenceBusy() || inputManager.isBusy()));
+        : Boolean(order || joystickBusy || sequenceBusy() || inputManager.isBusy() || selectedModality !== "manual"));
     }
     picker.disabled =
       demoCatalog().length === 0 || sequenceBusy();
-    run.disabled = !canExecuteDemo() || !picker.value || Boolean(sequenceBusy() || order || joystickBusy || inputManager.isBusy())
+    run.disabled = !canExecuteDemo() || !picker.value || Boolean(sequenceBusy() || order || joystickBusy || inputManager.isBusy() || selectedModality !== "manual")
       || (!isDemo() && (!armed || !realReady()));
     cancel.disabled = isDemo()
       ? !localDemoController
@@ -648,7 +658,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function sendCommand(context, code) {
-    if (code !== STOP && (sequenceBusy() || inputManager.isBusy())) {
+    if (code !== STOP && (sequenceBusy() || inputManager.isBusy() || selectedModality !== "manual")) {
       return Promise.resolve({ rejected: true });
     }
 
@@ -753,7 +763,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   function handleButton(button) {
     if (Number(button.dataset.command) === STOP) {
       releaseAuxiliary("DETENER manual");
-    } else if (inputManager.isBusy()) {
+    } else if (selectedModality !== "manual" || inputManager.isBusy()) {
       return;
     }
     if (Number(button.dataset.command) === STOP) {

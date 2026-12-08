@@ -126,6 +126,29 @@ export function createInputManager({
     return true;
   }
 
+  // TWIN_INPUT_PAUSE_V2
+
+  function pause(source, token) {
+    if (
+      getMode() !== "DEMO" ||
+      owner === "manual" ||
+      source !== owner ||
+      token !== generation
+    ) return false;
+
+    if (activeCode !== null) {
+      if (dispatch(STOP) !== true) {
+        release("Parada virtual rechazada");
+        return false;
+      }
+
+      activeCode = null;
+      notify();
+    }
+
+    return heartbeat(source, token);
+  }
+
   function submit(source, token, code) {
     if (getMode() !== "DEMO") {
       release("Modo no autorizado");
@@ -167,6 +190,7 @@ export function createInputManager({
   return {
     acquire,
     heartbeat,
+    pause,
     submit,
     release,
     snapshot,

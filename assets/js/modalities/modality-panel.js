@@ -1,4 +1,4 @@
-﻿import { getTwinMode } from "../twin-sync.js";
+import { getTwinMode } from "../twin-sync.js";
 
 export function bindModalityPanel(manager) {
   const get = id => document.getElementById(id);
@@ -15,7 +15,33 @@ export function bindModalityPanel(manager) {
   function renderSelection() {
     const demo = getTwinMode() === "DEMO";
 
+    // TWIN_EXCLUSIVE_PANEL_V2
+
     panel.hidden = selected !== "vision" || !demo;
+
+    const auxiliary = selected !== "manual" && demo;
+
+    const controlView =
+      document.querySelector('[data-view="control"]');
+
+    controlView?.querySelectorAll(
+      ".control-panel, .tool-panel, .demo-panel"
+    ).forEach(element => {
+      element.hidden = auxiliary;
+    });
+
+    for (const id of ["twin-buttons", "twin-reset"]) {
+      const element = get(id);
+      if (element) element.hidden = auxiliary || !demo;
+    }
+
+    document.dispatchEvent(
+      new CustomEvent("modality:selection", {
+        detail: {
+          source: auxiliary ? selected : "manual"
+        }
+      })
+    );
 
     vision.disabled = !demo;
 
@@ -56,7 +82,7 @@ export function bindModalityPanel(manager) {
     get("vision-diagnostics").textContent =
       Array.isArray(state.diagnostics)
         ? state.diagnostics.join("\n")
-        : String(state.diagnostics ?? "");
+        : String(state.diagnostics?.text ?? "");
 
     get("vision-start").disabled =
       state.running || state.starting;
@@ -89,6 +115,12 @@ export function bindModalityPanel(manager) {
 
   function selectVision() {
     if (getTwinMode() !== "DEMO") return;
+
+    const stop = get("stop-button");
+
+    if (!stop || stop.disabled || manager.isBusy()) return;
+
+    stop.click();
 
     selected = "vision";
 

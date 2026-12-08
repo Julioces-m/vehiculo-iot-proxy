@@ -1,3 +1,8 @@
+import { createGestureStability, DEMO_TIMING } from "./gesture-stability.js";
+import { mapGesturesToCommand } from "./gesture-command-mapper.js";
+import { GESTURES, isNeutralPose } from "./gesture-engine.js";
+
+// TWIN_VISION_STABILITY_V2
 import { CameraController } from "./camera.js";
 import { HandTracker } from "./hand-tracker.js";
 import { NeutralCalibration } from "./calibration.js";
@@ -33,6 +38,10 @@ export function createVisionController({
   let message = "Camara desactivada";
   let lastDispatch = -Infinity;
   let previousCode = null;
+  let sourceSide = null;
+  let decisionTime = null;
+
+  const stability = createGestureStability();
 
   const session = new LabSession(event => {
     if (event.type === "STOP") {
@@ -66,6 +75,9 @@ export function createVisionController({
   }
 
   function releaseControl() {
+    stability.reset();
+    sourceSide = null;
+    decisionTime = null;
     if (token !== null &&
         manager.snapshot().owner === "vision" &&
         manager.snapshot().generation === token) {
@@ -95,7 +107,7 @@ export function createVisionController({
     if (lastFrame === null) return;
 
     const remaining =
-      CONFIG.safety.safetyTimeoutMs - (now - lastFrame);
+      DEMO_TIMING.trackingLossMs - (now - lastFrame);
 
     if (remaining > 0) {
       frameTimer = setTimeout(checkMissingFrame, remaining);
@@ -123,7 +135,7 @@ export function createVisionController({
 
     frameTimer = setTimeout(
       checkMissingFrame,
-      CONFIG.safety.safetyTimeoutMs
+      DEMO_TIMING.trackingLossMs
     );
 
     const hands = tracker.detect(sourceVideo, now);
@@ -141,47 +153,103 @@ export function createVisionController({
       observation.ambiguous
     );
 
-    session.frame(
-      observation.states,
-      observation.ambiguous,
-      now,
-      observation.observations
-        .filter(hand => hand.issue)
-        .map(hand => hand.issue)
-    );
+    if (!session.armed) {
+      session.frame(
+        observation.states,
+        observation.ambiguous,
+        now,
+        observation.observations
+          .filter(hand => hand.issue)
+          .map(hand => hand.issue)
+      );
+    } else {
+      const states = observation.states;
+      const mapped = mapGesturesToCommand(states);
 
-    // TWIN_VISION_HEARTBEAT_V1
+      const fist = Object.values(states)
+        .some(state => state.gesture === GESTURES.FIST);
 
-    if (session.armed && token !== null) {
-      if (!manager.heartbeat("vision", token)) {
-        stop("Autorizacion de vision caducada");
-      }
-    }
+      const neutral =
+        !observation.ambiguous &&
+        !mapped.ambiguous &&
+        Object.keys(states).length > 0 &&
+        Object.values(states).every(isNeutralPose);
 
-    if (session.armed) {
-      const state = session.controller.getState();
-      const command = state.activeCommand;
-      const code = CODES.get(command);
+      const sourceLost =
+        sourceSide !== null && !states[sourceSide];
 
       const valid =
         !observation.ambiguous &&
-        state.invalidSince === null &&
-        state.noCommandSince === null;
+        !mapped.ambiguous &&
+        mapped.trackingValid &&
+        (!sourceLost || neutral);
 
-      if (!valid || !code || code === 11) {
-        if (previousCode !== null) {
-          stop("Gesto interrumpido");
-        }
-      } else if (
-        code !== previousCode ||
-        now - lastDispatch >= 75
-      ) {
-        if (!manager.submit("vision", token, code)) {
-          stop("Autorizacion de vision perdida");
+      const code = CODES.get(mapped.candidateCommand);
+
+      const decision = stability.update({
+        code,
+        valid,
+        fist,
+        neutral,
+        now
+      });
+
+      session.lastFrame = now;
+      session.lastNeutral = neutral;
+
+      session.lastDecision = {
+        candidates: mapped.candidates,
+        command: mapped.candidateCommand,
+        ambiguity: mapped.ambiguityReasons,
+        tracking: sourceLost
+          ? "Mano activa perdida"
+          : valid
+          ? "Seguimiento valido"
+          : "Seguimiento incierto",
+        frameGapMs: decisionTime === null
+          ? null
+          : now - decisionTime,
+        stabilityMs: decision.type === "COMMAND" ||
+          decision.type === "HOLD"
+          ? DEMO_TIMING.activationMs
+          : 0,
+        invalidMs: 0,
+        result: decision.reason || decision.type
+      };
+
+      decisionTime = now;
+
+      if (decision.type === "DISARM") {
+        stop(decision.reason);
+      } else if (decision.type === "PAUSE") {
+        if (!manager.pause("vision", token)) {
+          stop("Autorizacion perdida");
         } else {
-          previousCode = code;
-          lastDispatch = now;
-          message = command;
+          previousCode = null;
+          if (neutral) sourceSide = null;
+          message = decision.reason;
+        }
+      } else {
+        const nextCode = decision.code;
+
+        const accessory =
+          nextCode === 9 || nextCode === 10;
+
+        if (!manager.heartbeat("vision", token)) {
+          stop("Autorizacion caducada");
+        } else if (
+          nextCode !== previousCode ||
+          (!accessory &&
+           now - lastDispatch >= DEMO_TIMING.renewalMs)
+        ) {
+          if (!manager.submit("vision", token, nextCode)) {
+            stop("Orden virtual rechazada");
+          } else {
+            previousCode = nextCode;
+            sourceSide = mapped.sourceSide;
+            lastDispatch = now;
+            message = mapped.candidateCommand;
+          }
         }
       }
     }
