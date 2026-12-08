@@ -24,7 +24,6 @@ export function createRealSequence({
         if (!run) return;
 
         run.cancelled = true;
-        clearExecution();
         run.lease?.stop();
         clearExecution();
 
@@ -53,9 +52,7 @@ export function createRealSequence({
                     error.message
                 );
 
-                authorizeExecution = () => true,
-    clearExecution = () => {},
-    onUnsafe(
+                onUnsafe(
                     "No se pudo confirmar la cancelacion."
                 );
             }
@@ -141,9 +138,7 @@ export function createRealSequence({
 
                 onFailure: reason => {
                     stop(run, reason);
-                    authorizeExecution = () => true,
-    clearExecution = () => {},
-    onUnsafe(reason);
+                    onUnsafe(reason);
                 }
             });
 
@@ -159,9 +154,7 @@ export function createRealSequence({
         } catch (error) {
             await stop(run, error.message);
 
-            authorizeExecution = () => true,
-    clearExecution = () => {},
-    onUnsafe(error.message);
+            onUnsafe(error.message);
 
             return false;
         }
@@ -198,9 +191,7 @@ export function createRealSequence({
         clearExecution();
 
         if (event.parada_confirmada !== true) {
-            authorizeExecution = () => true,
-    clearExecution = () => {},
-    onUnsafe("Parada fisica no confirmada.");
+            onUnsafe("Parada fisica no confirmada.");
             return false;
         }
 
