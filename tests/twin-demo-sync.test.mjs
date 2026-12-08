@@ -7,6 +7,8 @@ const {
     setTwinMode,
     setTwinConnection,
     setTwinApiAvailable,
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent
 } = await import("../js/twin-sync.js");
 
@@ -26,6 +28,8 @@ function setup() {
     setTwinApiAvailable(true);
     setTwinConnection(1, "connected");
 
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent({
         tipo_evento: "conexion_inicial",
         vehiculo_id: 1,
@@ -36,6 +40,7 @@ function setup() {
     });
 
     setTwinMode("REAL");
+    authorizeTwinExecution("test-execution");
     events.length = 0;
 }
 
@@ -44,6 +49,7 @@ function movement(overrides = {}) {
         tipo_evento: "demo_movimiento",
         vehiculo_id: 1,
         demo_id: 40,
+        execution_id: "test-execution",
         codigo: 1,
         estado: "ejecutado",
         id_orden: crypto.randomUUID(),
@@ -100,10 +106,15 @@ test("Descarta eventos duplicados", () => {
 test("Detiene animacion al recibir demo_detener", () => {
     setup();
 
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent(movement());
 
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent({
         tipo_evento: "demo_detener",
+        execution_id: "test-execution",
         vehiculo_id: 1,
         codigo: 11,
         estado: "ejecutado"
@@ -115,10 +126,15 @@ test("Detiene animacion al recibir demo_detener", () => {
 test("Cancela animacion al finalizar secuencia", () => {
     setup();
 
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent(movement());
 
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent({
         tipo_evento: "demo_fin",
+        execution_id: "test-execution",
         vehiculo_id: 1
     });
 
@@ -138,10 +154,81 @@ test("DEMO local ignora movimientos remotos", () => {
 test("Perdida de conexion detiene la animacion", () => {
     setup();
 
+    authorizeTwinExecution,
+    clearTwinExecution,
     receiveTwinEvent(movement());
 
     setTwinConnection(1, "disconnected");
 
     assert.equal(events.at(-1).command, "DETENER");
 });
+
+
+
+test("Rechaza movimientos de una ejecucion anterior", () => {
+    setup();
+
+    assert.equal(
+        receiveTwinEvent(movement({
+            execution_id: "old-execution"
+        })),
+        false
+    );
+
+    assert.equal(events.length, 0);
+});
+
+test("Rechaza movimientos despues de finalizar", () => {
+    setup();
+
+    receiveTwinEvent(movement());
+
+    receiveTwinEvent({
+        tipo_evento: "demo_fin",
+        vehiculo_id: 1,
+        execution_id: "test-execution"
+    });
+
+    const count = events.length;
+
+    assert.equal(receTwinLate(), false);
+
+    assert.equal(events.length, count);
+
+    function receTwinLate() {
+        return receiveTwinEvent(movement());
+    }
+});
+
+test("Cancelar invalida movimientos posteriores", () => {
+    setup();
+
+    receiveTwinEvent(movement());
+
+    clearTwinExecution();
+
+    const count = events.length;
+
+    assert.equal(receiveTwinEvent(movement()), false);
+
+    assert.equal(events.length, count);
+});
+
+test("Una finalizacion antigua no interrumpe la ejecucion vigente", () => {
+    setup();
+
+    receiveTwinEvent(movement());
+
+    const count = events.length;
+
+    receiveTwinEvent({
+        tipo_evento: "demo_fin",
+        vehiculo_id: 1,
+        execution_id: "old-execution"
+    });
+
+    assert.equal(events.length, count);
+    assert.equal(receiveTwinEvent(movement()), true);
+});
+
 

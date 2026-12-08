@@ -9,6 +9,33 @@ let lastTimestamp = 0;
 
 const seen = new Set();
 
+// TWIN_EXECUTION_GUARD_V1
+
+let authorizedExecution = null;
+
+export function authorizeTwinExecution(id) {
+    if (
+        mode !== "REAL" ||
+        !connected ||
+        !apiReady ||
+        presence !== true ||
+        typeof id !== "string" ||
+        !id
+    ) {
+        return false;
+    }
+
+    authorizedExecution = id;
+
+    return true;
+}
+
+export function clearTwinExecution() {
+    authorizedExecution = null;
+    emit("twin:stop");
+}
+
+
 function emit(name, detail = {}) {
     document.dispatchEvent(
         new CustomEvent(name, { detail })
@@ -34,6 +61,7 @@ function notifyLink() {
 
     if (mode === "REAL" &&
         (!connected || presence !== true || !apiReady)) {
+        authorizedExecution = null;
         emit("twin:stop");
     }
 }
@@ -58,6 +86,7 @@ export function setTwinMode(next) {
 
     if (!document.dispatchEvent(change)) return;
 
+    authorizedExecution = null;
     mode = next;
     lastTimestamp = Date.now();
 
@@ -74,6 +103,7 @@ export function setTwinConnection(id, status) {
     connected = next;
 
     if (changed || !connected) {
+        authorizedExecution = null;
         presence = null;
         lastTimestamp = Date.now();
         notifyLink();
@@ -120,6 +150,23 @@ export function receiveTwinEvent(event) {
     }
 
     if (mode !== "REAL") return false;
+
+    if (
+        type.startsWith("demo_") &&
+        (
+            !authorizedExecution ||
+            event.execution_id !== authorizedExecution
+        )
+    ) {
+        return false;
+    }
+
+    if (
+        ["demo_fin", "demo_cancelada", "demo_error"]
+        .includes(type)
+    ) {
+        authorizedExecution = null;
+    }
 
     if (["demo_error", "demo_cancelada", "demo_fin"].includes(type)) {
         emit("twin:stop");
@@ -197,5 +244,6 @@ export function receiveTwinEvent(event) {
 
     return true;
 }
+
 
 
