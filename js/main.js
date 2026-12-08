@@ -1,4 +1,5 @@
-﻿import { api } from "./api.js";
+﻿import { receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
+import { api } from "./api.js";
 import { bindAuthentication } from "./authentication.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";
@@ -56,6 +57,7 @@ function disconnectSocket(status = "idle") {
   socket?.disconnect();
   socket = null;
   connectivity.setSocket(status);
+    setTwinConnection(selection?.vehicle.id_vehiculo ?? null, status);
 }
 
 function startSocket(context) {
@@ -71,10 +73,26 @@ function startSocket(context) {
     onStatus(status) {
       if (selection !== context) return;
       connectivity.setSocket(status);
+    setTwinConnection(selection?.vehicle.id_vehiculo ?? null, status);
       if (status === "connected") reconcile();
     },
     onMessage(event) {
       if (selection !== context || !context.detail) return;
+      // TWIN_INITIAL_PRESENCE
+      if (event.tipo_evento === "conexion_inicial"
+          && Number(event.estado?.id_vehiculo) === context.vehicle.id_vehiculo) {
+
+          const presence = event.estado.conectado;
+
+          if (presence === 1 || presence === true) {
+              connectivity.setDevice(true);
+          } else if (presence === 0 || presence === false) {
+              connectivity.setDevice(false);
+          } else {
+              connectivity.setDevice();
+          }
+      }
+
       console.info("[IoT WSS]", {
           tipo_evento: event.tipo_evento,
           vehiculo_id: event.vehiculo_id,
@@ -89,6 +107,7 @@ function startSocket(context) {
 
       if (event.tipo_evento === "dispositivo_conectado" && event.conectado === true) connectivity.setDevice(true);
       if (event.tipo_evento === "dispositivo_desconectado" && event.conectado === false) connectivity.setDevice(false);
+      receiveTwinEvent(event);
       const confirmed = confirmMovement(event);
       control.onEvent(event);
       if (event.tipo_evento !== "movimiento_individual" || confirmed) monitor.logEvent(event);
@@ -266,4 +285,6 @@ startNavigation((nextRoute, section) => {
 
 const authentication = bindAuthentication(api, { signedIn, signedOut });
 authentication.restore();
+
+
 

@@ -1,3 +1,42 @@
 .twin-panel{margin-bottom:1rem;padding:1rem}#twin-canvas{height:clamp(260px,48vw,480px);width:100%;overflow:hidden;border-radius:12px;background:#172333}#twin-canvas canvas{display:block;touch-action:none}#twin-canvas:fullscreen{height:100vh}#twin-buttons{display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0}#twin-status{margin:.75rem 0}
 
 #twin-buttons .twin-demo-button{color:#f4d16b;border:1px solid #8c7540;background:#29271e;min-height:38px;font-weight:600}#twin-buttons .twin-demo-button:hover,#twin-buttons .twin-demo-button:focus-visible{background:#f5b800;color:#151515}#twin-buttons .btn-danger{min-height:38px;font-weight:700}
+
+.twin-mode-panel {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 16px;
+    margin: 12px 0;
+    border: 1px solid #414950;
+    background: #171c20;
+    border-radius: 12px;
+}
+
+.twin-mode-panel strong {
+    display: block;
+    color: #ffffff;
+}
+
+.twin-mode-panel small {
+    display: block;
+    margin-top: 6px;
+    color: #a8b5c2;
+}
+
+.twin-mode-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.twin-mode-actions button {
+    min-width: 90px;
+    font-weight: 700;
+}
+
+#twin-buttons[hidden] {
+    display: none !important;
+}
+

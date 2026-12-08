@@ -13,6 +13,12 @@
 });
 
 export function sendLocalCommand(code) {
+    // TWIN_MODE_GUARD
+    if (document.getElementById("mode-real")
+        ?.classList.contains("btn-warning")) {
+        return false;
+    }
+
     const command = LOCAL_COMMANDS[code];
 
     if (!command) return false;
@@ -24,3 +30,4 @@ export function sendLocalCommand(code) {
 
     return !document.dispatchEvent(event);
 }
+

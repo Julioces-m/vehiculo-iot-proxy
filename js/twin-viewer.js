@@ -1,4 +1,5 @@
-﻿
+﻿import { getTwinMode, setTwinMode } from "./twin-sync.js";
+
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {buildTwin} from './twin-model.js';
@@ -9,8 +10,82 @@ try {
  const orbit=new OrbitControls(camera,renderer.domElement);orbit.enableDamping=true;orbit.minDistance=.05;orbit.maxDistance=.8;function view(){camera.position.set(.125,.085,.145);orbit.target.set(.025,.045,0);orbit.update();}view();
  scene.add(new T.HemisphereLight(0xffffff,0x46516a,2));const sun=new T.DirectionalLight(0xffffff,3);sun.position.set(.2,.4,.1);sun.castShadow=true;sun.shadow.camera.left=-.3;sun.shadow.camera.right=.3;sun.shadow.camera.top=.3;sun.shadow.camera.bottom=-.3;sun.shadow.camera.near=.01;sun.shadow.camera.far=1;sun.shadow.mapSize.set(1024,1024);scene.add(sun);const floor=new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshStandardMaterial({color:0x343b43}));floor.rotation.x=-Math.PI/2;floor.position.y=-.001;floor.receiveShadow=true;scene.add(floor,new T.GridHelper(.8,32,0x555d67,0x414952));
  const twin=buildTwin(),motion=new TwinMotion();scene.add(twin.root);
+// TWIN_MODE_INSTALLED
+
+const modePanel = document.createElement("div");
+modePanel.className = "twin-mode-panel";
+
+modePanel.innerHTML = `
+    <div>
+        <strong>Modalidad de funcionamiento</strong>
+        <small id="twin-mode-description">
+            Simulacion local. Sin movimientos fisicos.
+        </small>
+    </div>
+    <div class="twin-mode-actions">
+        <button type="button" id="mode-demo"
+            class="btn btn-warning">DEMO</button>
+        <button type="button" id="mode-real"
+            class="btn btn-outline-warning">REAL</button>
+    </div>
+`;
+
+host.before(modePanel);
+
+const demoButton = document.getElementById("mode-demo");
+const realButton = document.getElementById("mode-real");
+const description = document.getElementById("twin-mode-description");
+
+demoButton.onclick = () => setTwinMode("DEMO");
+realButton.onclick = () => setTwinMode("REAL");
+
+document.addEventListener("twin:mode", event => {
+    motion.stop();
+
+    const real = event.detail.mode === "REAL";
+
+    demoButton.className = real
+        ? "btn btn-outline-warning"
+        : "btn btn-warning";
+
+    realButton.className = real
+        ? "btn btn-warning"
+        : "btn btn-outline-warning";
+
+    description.textContent = real
+        ? "Observacion WSS - Control fisico desarmado"
+        : "Simulacion local - Sin movimientos fisicos";
+
+    status.textContent = real
+        ? "REAL - Pose desconocida, esperando eventos WSS"
+        : "DEMO - DETENER";
+
+    document.getElementById("twin-buttons").hidden = real;
+    document.getElementById("twin-reset").disabled = real;
+});
+
+document.addEventListener("twin:stop", () => {
+    motion.stop();
+    status.textContent = getTwinMode() === "REAL"
+        ? "REAL - Detenido visualmente"
+        : "DEMO - DETENER";
+});
+
+document.addEventListener("twin:remote", event => {
+    if (getTwinMode() !== "REAL") return;
+
+    const { command, duration, eventAge } = event.detail;
+
+    motion.start(command, performance.now(), duration);
+
+    status.textContent =
+        "REAL - " + command +
+        " | Pose estimada | Edad del evento: " +
+        eventAge + " ms";
+});
+
 document.addEventListener("twin:command", event => {
-    const { command, duration } = event.detail;
+    if (getTwinMode() !== "DEMO") return; const { command, duration } = event.detail;
 
     if (motion.start(command, performance.now(), duration)) {
         event.preventDefault();
@@ -24,6 +99,7 @@ const controls=document.querySelector('#twin-buttons');for(const cmd of commands
  new ResizeObserver(()=>{if(host.clientWidth&&host.clientHeight){renderer.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/host.clientHeight;camera.updateProjectionMatrix();}}).observe(host);
  let last=performance.now();function frame(now){requestAnimationFrame(frame);const dt=(now-last)/1000;last=now;if(!host.clientWidth||document.hidden){motion.stop();return;}motion.step(now,dt);twin.update(motion.pose);orbit.update();renderer.render(scene,camera);}requestAnimationFrame(frame);status.textContent='DEMO local Â· Listo Â· Sin telemetria';
 }catch(error){status.textContent='Visor no disponible: '+error.message;}
+
 
 
 
