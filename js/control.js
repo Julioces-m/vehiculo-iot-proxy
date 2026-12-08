@@ -1,4 +1,5 @@
-﻿import { LOCAL_COMMANDS, sendLocalCommand } from "./twin-bridge.js";
+﻿import { runLocalSequence } from "./twin-sequences.js";
+import { LOCAL_COMMANDS, sendLocalCommand } from "./twin-bridge.js";
 
 import { getTwinMode, getTwinLink } from "./twin-sync.js";
 
@@ -308,13 +309,110 @@ export function createControl(api, { confirmMovement, onDenied }) {
   const joystick = bindJoystick(joystickElement, () => motion, joystickAvailable,
     deadZone >= 0 && deadZone < 1 ? deadZone : 0.22);
 
+
+  // TWIN_LOCAL_SEQUENCES_V1
+
+  let localDemoController = null;
+
+  function cancelLocalDemo() {
+    if (!localDemoController) return;
+
+    localDemoController.abort();
+    sendLocalCommand(STOP);
+  }
+
+  async function executeLocalDemo() {
+    if (!isDemo() || !current || run.disabled ||
+        localDemoController) return;
+
+    const demo = demoCatalog().find(
+      row => String(row.id_demo) === picker.value
+    );
+
+    if (!demo) return;
+
+    const context = current;
+    const controller = new AbortController();
+
+    localDemoController = controller;
+    demoInProgress = Number(demo.id_demo);
+    demoAction = "local";
+
+    renderControls();
+
+    setDemoStatus(
+      "Consultando pasos",
+      "running",
+      "Obteniendo secuencia original de RDS."
+    );
+
+    try {
+      const steps = await api.demoSteps(
+        demo.id_demo,
+        company(),
+        { signal: controller.signal }
+      );
+
+      controller.signal.throwIfAborted();
+
+      await runLocalSequence(steps, {
+        signal: controller.signal,
+
+        canContinue: () =>
+          isDemo() &&
+          current === context &&
+          !controller.signal.aborted,
+
+        onStep(step) {
+          setDemoStatus(
+            `Paso ${step.index}/${step.total}`,
+            "running",
+            `${step.nombre} - ${step.duracion} ms`
+          );
+        }
+      });
+
+      setDemoStatus(
+        "Finalizada",
+        "stopped",
+        "Secuencia virtual completada."
+      );
+
+    } catch (error) {
+      const cancelled = controller.signal.aborted;
+
+      setDemoStatus(
+        cancelled ? "Cancelada" : "Error",
+        cancelled ? "stopped" : "unconfirmed",
+        cancelled
+          ? "Simulacion detenida."
+          : error.message
+      );
+
+    } finally {
+      if (localDemoController === controller) {
+        localDemoController = null;
+        demoInProgress = null;
+        demoAction = null;
+        renderControls();
+      }
+    }
+  }
+
   function demoCatalog() {
-    if (!SEQUENCES_ENABLED || isDemo()) return [];
+    if (!isDemo() && !SEQUENCES_ENABLED) return [];
     return (current?.detail?.demos ?? []).filter(row => Number(row.activo ?? row.activa) === 1);
   }
 
   function canExecuteDemo() {
-    return commandCatalog().length > 0 && allowed("demos.ejecutar") && demoCatalog().length > 0;
+    if (isDemo()) {
+      return Boolean(current && allowed("demos.ver") &&
+        demoCatalog().length > 0);
+    }
+
+    return commandCatalog().length > 0 &&
+      allowed("demos.ejecutar") &&
+      demoCatalog().length > 0;
   }
 
   function renderControls() {
@@ -332,7 +430,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
     }
     picker.disabled = demoCatalog().length === 0;
     run.disabled = !canExecuteDemo() || !picker.value || Boolean(demoAction || demoInProgress || order || joystickBusy);
-    cancel.disabled = !canExecuteDemo() || demoAction === "cancel";
+    cancel.disabled = isDemo()
+      ? !localDemoController
+      : !canExecuteDemo() || demoAction === "cancel";
     renderArm();
   }
 
@@ -354,6 +454,8 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
   function setContext(next, notice, force = false) {
     const contextChanged = force || next !== current;
+
+    if (contextChanged) cancelLocalDemo();
 
     if (contextChanged && (armed || armPending)) {
       disarm("Cambio de contexto. Control desarmado.");
@@ -505,6 +607,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function handleButton(button) {
+    if (Number(button.dataset.command) === STOP) {
+      cancelLocalDemo();
+    }
     if (button.disabled) return;
     const code = Number(button.dataset.command);
     if (code === STOP) {
@@ -523,6 +628,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   async function changeDemo(action) {
+    if (isDemo()) {
+      if (action === "cancel") cancelLocalDemo();
+      else if (action === "run") await executeLocalDemo();
+      return;
+    }
     if (!SEQUENCES_ENABLED) return;
     if (isDemo()) return;
     const context = current;
@@ -614,6 +724,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
   });
 
   document.addEventListener("twin:before-mode", event => {
+    if (localDemoController) {
+      event.preventDefault();
+      cancelLocalDemo();
+      return;
+    }
     if (!isDemo() &&
         (armed || armPending || order || motion?.snapshot().stopping)) {
       event.preventDefault();
@@ -636,6 +751,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
   });
 
   function interruptAll() {
+    cancelLocalDemo();
     joystick.stop();
 
     if (!isDemo()) {
@@ -656,6 +772,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     interrupt: interruptAll
   };
 }
+
 
 
 

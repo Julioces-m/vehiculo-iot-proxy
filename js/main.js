@@ -1,5 +1,5 @@
 ﻿import { receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
-import { api } from "./api.js";
+import { api } from "./api.js?v=54-demos-v2";
 import { bindAuthentication } from "./authentication.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";
@@ -14,6 +14,13 @@ const pickers = [...document.querySelectorAll("[data-vehicle-picker]")];
 const connectivity = createConnectivity(api, updateHistoryScope);
 const renderAdministration = createAdministration();
 const monitor = createMonitoring({ refresh: () => reconcile() });
+console.info("[API54]", {
+    demoSteps: typeof api.demoSteps,
+    runDemo: typeof api.runDemo,
+    cancelDemo: typeof api.cancelDemo,
+    funciones: Object.keys(api)
+});
+
 const control = createControl(api, { confirmMovement, onDenied });
 let route;
 let adminSection;
@@ -285,6 +292,8 @@ startNavigation((nextRoute, section) => {
 
 const authentication = bindAuthentication(api, { signedIn, signedOut });
 authentication.restore();
+
+
 
 
 
