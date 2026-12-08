@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createRealSequence } from "../js/twin-real-sequence.js";
+import { createRealSequence } from "../assets/js/twin-real-sequence.js";
 
 const context = {
     vehicle: {

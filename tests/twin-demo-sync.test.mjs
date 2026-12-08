@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 
 globalThis.document = new EventTarget();
@@ -10,7 +10,7 @@ const {
     authorizeTwinExecution,
     clearTwinExecution,
     receiveTwinEvent
-} = await import("../js/twin-sync.js");
+} = await import("../assets/js/twin-sync.js");
 
 const events = [];
 

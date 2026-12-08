@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { joystickPosition } from "../js/joystick-input.js";
-import { createJoystickMotion } from "../js/joystick-motion.js";
+import { joystickPosition } from "../assets/js/joystick-input.js";
+import { createJoystickMotion } from "../assets/js/joystick-motion.js";
 
 function fixture({ initiallyLatched, codes = new Set([1, 2, 4, 11]) } = {}) {
   const commands = [];

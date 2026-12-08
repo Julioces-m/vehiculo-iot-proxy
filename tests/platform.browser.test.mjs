@@ -258,11 +258,11 @@ async function browserSession(t, folder) {
 
 async function changeMode(page, mode) {
   await page.js(
-    `import("./js/twin-sync.js").then(m => m.setTwinMode(${JSON.stringify(mode)}))`
+    `import("./assets/js/twin-sync.js").then(m => m.setTwinMode(${JSON.stringify(mode)}))`
   );
 
   await page.wait(
-    `import("./js/twin-sync.js").then(m => m.getTwinMode() === ${JSON.stringify(mode)})`
+    `import("./assets/js/twin-sync.js").then(m => m.getTwinMode() === ${JSON.stringify(mode)})`
   );
 }
 

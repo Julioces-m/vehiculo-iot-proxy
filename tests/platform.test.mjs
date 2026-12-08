@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "../js/state.js";
-import { VehicleSocket } from "../js/websocket.js";
+import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "../assets/js/state.js";
+import { VehicleSocket } from "../assets/js/websocket.js";
 
 test("La selección guardada se filtra por identidad y vehículos activos autorizados", () => {
   const values = new Map();

@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#111315">
   <meta name="description" content="Panel industrial de control para vehículo IoT.">
   <title>VEHÍCULO IoT | Control industrial</title>
-  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
-  <link rel="stylesheet" href="./assets/bootstrap.min.css">
-  <link rel="stylesheet" href="./css/styles.css">
-  <link rel="stylesheet" href="./css/twin.css">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon/favicon.svg">
+  <link rel="stylesheet" href="./assets/css/bootstrap.min.css">
+  <link rel="stylesheet" href="./assets/css/styles.css">
+  <link rel="stylesheet" href="./assets/css/twin.css">
   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head>
 <body>
@@ -94,7 +94,7 @@
         <p id="control-access" class="view-notice" role="status"></p>
         <article class="panel twin-panel" aria-labelledby="twin-title">
           <h2 id="twin-title">5.4 · Gemelo digital 970 TOP</h2>
-          <p>DEMO aislado: estos botones no controlan el vehículo físico. Los controles originales de abajo conservan su funcionamiento remoto.</p>
+          <p>Gemelo digital integrado. En modo DEMO los controles actúan exclusivamente sobre el modelo virtual. El modo REAL requiere autorización explícita y confirmaciones del dispositivo.</p>
           <div id="twin-canvas" aria-label="Modelo 3D articulado"></div>
           <p id="twin-status" role="status">Cargando visor… Si no carga, comprueba Internet y WebGL.</p>
           <div id="twin-buttons"></div>
@@ -377,7 +377,7 @@
     </footer>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-  <script type="module" src="./js/main.js"></script>
-  <script type="module" src="./js/twin-viewer.js"></script>
+  <script type="module" src="./assets/js/main.js"></script>
+  <script type="module" src="./assets/js/twin-viewer.js"></script>
 </body>
 </html>

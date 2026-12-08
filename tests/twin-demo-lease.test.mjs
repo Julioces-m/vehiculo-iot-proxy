@@ -1,7 +1,7 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createDemoLease } from "../js/twin-demo-lease.js";
+import { createDemoLease } from "../assets/js/twin-demo-lease.js";
 
 const wait = ms =>
     new Promise(resolve => setTimeout(resolve, ms));
