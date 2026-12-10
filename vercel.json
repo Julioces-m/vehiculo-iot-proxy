@@ -7,6 +7,22 @@
     {
       "source": "/health",
       "destination": "https://52.202.106.94/health"
+    },
+    {
+      "source": "/docs",
+      "destination": "https://52.202.106.94/docs"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "https://52.202.106.94/openapi.json"
+    },
+    {
+      "source": "/redoc",
+      "destination": "https://52.202.106.94/redoc"
+    },
+    {
+      "source": "/docs/oauth2-redirect",
+      "destination": "https://52.202.106.94/docs/oauth2-redirect"
     }
   ]
 }
