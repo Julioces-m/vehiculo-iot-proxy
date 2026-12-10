@@ -181,13 +181,13 @@ function updateHistoryScope(scope) {
 async function loadHistory(context) {
   const label = get("history-scope");
   label.textContent = "Hasta diez confirmaciones de esta sesión. Historial persistente pendiente.";
-  if (historyScope !== "proceso" || context.detail?.estado == null || context.historyPending) return;
+  if (!["proceso", "persistente"].includes(historyScope) || context.detail?.estado == null || context.historyPending) return;
   context.historyPending = true;
   try {
     const rows = await api.history(context.vehicle.id_vehiculo, context.vehicle.id_empresa, { signal: context.signal });
-    if (context !== selection || historyScope !== "proceso") return;
+    if (context !== selection || !["proceso", "persistente"].includes(historyScope)) return;
     for (const event of rows) confirmMovement(event);
-    label.textContent = "Hasta diez confirmaciones recientes. El historial REST cubre el proceso actual del servidor.";
+    label.textContent = historyScope === "persistente" ? "Historial persistente en MySQL: ultimos diez movimientos confirmados." : "Historial del proceso actual del servidor.";
   } catch (error) {
     if (context === selection && error.status === 401) onDenied(401);
   } finally {

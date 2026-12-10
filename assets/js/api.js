@@ -135,6 +135,109 @@ const getCurrentUser = () => request("/api/v1/auth/me");
 
 export const api = {
 
+  adminCatalog: (companyId, options) =>
+    request("/api/v1/admin/catalogo",
+      forCompany(options, companyId)),
+
+  adminPublish: (companyId, body, options) =>
+    request("/api/v1/admin/catalogo",
+      forCompany({
+        ...options, method: "PATCH", body
+      }, companyId)),
+
+  adminGuests: (companyId, options) =>
+    request("/api/v1/admin/invitados",
+      forCompany(options, companyId)),
+
+  adminCreateGuest: (companyId, body, options) =>
+    request("/api/v1/admin/invitados",
+      forCompany({
+        ...options, method: "POST", body
+      }, companyId)),
+
+  adminRevokeGuest: (companyId, guestId, options) =>
+    request(
+      `/api/v1/admin/invitados/${guestId}/revocar`,
+      forCompany({
+        ...options, method: "POST"
+      }, companyId)
+    ),
+
+  publicCatalog: options =>
+    sendRequest("/api/v1/admin/catalogo/publico", options),
+
+  guestAccess: (token, options) =>
+    sendRequest("/api/v1/admin/invitados/acceso", {
+      ...options,
+      headers: { "X-Invitado-Token": token }
+    }),
+
+
+  adminDemos: (companyId, options) =>
+    request("/api/v1/admin/demos",
+      forCompany(options, companyId)),
+
+  adminDemoDetail: (companyId, demoId, options) =>
+    request(`/api/v1/admin/demos/${demoId}`,
+      forCompany(options, companyId)),
+
+  adminDemoCommands: (companyId, vehicleId, options) =>
+    request(`/api/v1/admin/demos/comandos/${vehicleId}`,
+      forCompany(options, companyId)),
+
+  adminSaveDemo: (companyId, body, demoId, options) =>
+    request(
+      demoId
+        ? `/api/v1/admin/demos/${demoId}`
+        : "/api/v1/admin/demos",
+      forCompany({
+        ...options,
+        method: demoId ? "PUT" : "POST",
+        body
+      }, companyId)
+    ),
+
+
+  adminCreateUnit: (companyId, body, options) =>
+    request("/api/v1/admin/unidades",
+      forCompany({
+        ...options, method: "POST", body
+      }, companyId)),
+
+  adminSellUnit: (companyId, body, options) =>
+    request("/api/v1/admin/asignaciones",
+      forCompany({
+        ...options, method: "POST", body
+      }, companyId)),
+
+  adminUnitPermissions: (companyId, options) =>
+    request("/api/v1/admin/permisos-unidad",
+      forCompany(options, companyId)),
+
+  adminUpdateUnitPermissions: (companyId, body, options) =>
+    request("/api/v1/admin/permisos-unidad",
+      forCompany({
+        ...options, method: "PATCH", body
+      }, companyId)),
+
+
+  adminModels: (companyId, options) =>
+    request("/api/v1/admin/modelos",
+      forCompany(options, companyId)),
+
+  adminCapabilities: (companyId, options) =>
+    request("/api/v1/admin/capacidades",
+      forCompany(options, companyId)),
+
+  adminRoles: (companyId, options) =>
+    request("/api/v1/admin/roles",
+      forCompany(options, companyId)),
+
+  adminAudit: (companyId, options) =>
+    request("/api/v1/admin/auditoria",
+      forCompany(options, companyId)),
+
+
   adminUpdateUser: (companyId, userId, body, options) =>
     request(
       `/api/v1/admin/usuarios/${userId}`,
@@ -228,7 +331,7 @@ export const api = {
     const { data, headers } = await request(`/api/v1/historial/vehiculos/${vehicleId}`, forCompany({
       ...options, includeHeaders: true
     }, companyId));
-    if (headers.get("X-Historial-Alcance") !== "proceso" || !Array.isArray(data)) {
+    if (!["proceso", "persistente"].includes(headers.get("X-Historial-Alcance")) || !Array.isArray(data)) {
       throw new Error("Alcance del historial no verificado.");
     }
     return data;

@@ -1,6 +1,7 @@
 import { isAdministrator } from "./state.js";
 
 const sections = {
+    permisos: "Permisos individuales",
     dashboard: "Dashboard",
     modelos: "Modelos comerciales",
     unidades: "Unidades",
@@ -16,6 +17,102 @@ const sections = {
 };
 
 const tables = {
+
+    catalogo: {
+        method: "adminCatalog",
+        columns: [
+            ["ID", "id_vehiculo"],
+            ["Unidad", "nombre"],
+            ["Modelo", "modelo"],
+            ["Estado", "estado_comercial"],
+            ["Publicado", "visible_catalogo"]
+        ]
+    },
+
+    invitados: {
+        method: "adminGuests",
+        columns: [
+            ["ID", "id_sesion_invitado"],
+            ["Unidad", "unidad"],
+            ["Creacion", "fecha_creacion"],
+            ["Expiracion", "fecha_expiracion"],
+            ["Estado", "estado"]
+        ]
+    },
+
+
+    demos: {
+        method: "adminDemos",
+        columns: [
+            ["ID", "id_demo"],
+            ["Secuencia", "nombre"],
+            ["Unidad", "unidad"],
+            ["Visibilidad", "tipo_visibilidad"],
+            ["Pasos", "pasos"],
+            ["Duracion (ms)", "duracion_ms"],
+            ["Activo", "activo"]
+        ]
+    },
+
+
+    permisos: {
+        method: "adminUnitPermissions",
+        columns: [
+            ["Usuario", "usuario"],
+            ["Unidad", "unidad"],
+            ["Control", "puede_controlar"],
+            ["Monitoreo", "puede_monitorear"],
+            ["Historial", "puede_ver_historial"],
+            ["Demos", "puede_ejecutar_demos"]
+        ]
+    },
+
+
+    modelos: {
+        method: "adminModels",
+        columns: [
+            ["ID", "id_modelo"],
+            ["Modelo", "nombre"],
+            ["Fabricante", "fabricante"],
+            ["Descripcion", "descripcion"],
+            ["Microcontrolador", "microcontrolador"],
+            ["Capacidades", "capacidades"],
+            ["Estado", "activo"]
+        ]
+    },
+
+    capacidades: {
+        method: "adminCapabilities",
+        columns: [
+            ["Modelo", "modelo"],
+            ["Codigo", "codigo_comando"],
+            ["Comando", "nombre"],
+            ["Estado", "activo"]
+        ]
+    },
+
+    roles: {
+        method: "adminRoles",
+        columns: [
+            ["Rol", "rol"],
+            ["Alcance", "alcance"],
+            ["Permiso", "permiso"]
+        ]
+    },
+
+    auditoria: {
+        method: "adminAudit",
+        columns: [
+            ["ID", "id_auditoria"],
+            ["Fecha", "fecha_evento"],
+            ["Usuario", "usuario"],
+            ["Accion", "accion"],
+            ["Modulo", "modulo"],
+            ["Entidad", "entidad"],
+            ["ID recurso", "id_entidad"]
+        ]
+    },
+
     usuarios: {
         method: "adminUsers",
         columns: [
@@ -630,6 +727,771 @@ function renderUserManagement(
     target.replaceChildren(form);
 }
 
+
+async function renderCommercialEditor(
+    target, api, companyId, options, reload, action
+) {
+    const form = element("form", undefined, "card card-body mb-3");
+
+    const titles = {
+        unit: "Registrar unidad",
+        sale: "Registrar venta",
+        permissions: "Permisos individuales"
+    };
+
+    form.append(element("h3", titles[action], "h5"));
+
+    const message = element("p", "Cargando...", "small");
+    message.setAttribute("role", "status");
+
+    const fields = element("div");
+
+    function field(label, input) {
+        const wrapper = element("label", undefined, "d-block mb-3");
+        wrapper.append(
+            element("span", label, "form-label"),
+            input
+        );
+        fields.append(wrapper);
+    }
+
+    function input(name, label, max) {
+        const node = element("input", undefined, "form-control");
+        node.name = name;
+        node.required = true;
+        node.maxLength = max;
+        field(label, node);
+        return node;
+    }
+
+    function select(name, label, rows, idKey, nameKey) {
+        const node = element("select", undefined, "form-select");
+
+        node.name = name;
+        node.required = true;
+        node.add(new Option("Seleccionar", ""));
+
+        for (const row of rows) {
+            node.add(new Option(
+                row[nameKey],
+                String(row[idKey])
+            ));
+        }
+
+        field(label, node);
+        return node;
+    }
+
+    function check(name, label) {
+        const node = element(
+            "input", undefined, "form-check-input me-2"
+        );
+
+        node.name = name;
+        node.type = "checkbox";
+
+        const wrapper = element("label", undefined, "d-block mb-3");
+        wrapper.append(node, document.createTextNode(label));
+        fields.append(wrapper);
+
+        return node;
+    }
+
+    const save = element(
+        "button", "Guardar", "btn btn-warning"
+    );
+
+    save.type = "submit";
+    save.disabled = true;
+
+    const cancel = element(
+        "button", "Cancelar", "btn btn-outline-secondary"
+    );
+
+    cancel.type = "button";
+    cancel.onclick = () => form.remove();
+
+    const actions = element("div", undefined, "d-flex gap-2");
+    actions.append(save, cancel);
+
+    form.append(fields, message, actions);
+    target.replaceChildren(form);
+
+    try {
+        if (action === "unit") {
+            const models = await api.adminModels(companyId, options);
+
+            if (options.signal.aborted || !form.isConnected) return;
+
+            input("nombre", "Nombre de la unidad", 80);
+            input("numero_serie", "Numero de serie", 96);
+
+            select(
+                "id_modelo", "Modelo",
+                models.filter(m =>
+                    Number(m.activo) === 1 &&
+                    Number(m.capacidades) > 0
+                ),
+                "id_modelo", "nombre"
+            );
+        }
+
+        if (action === "sale") {
+            const [units, clients] = await Promise.all([
+                api.adminUnits(companyId, options),
+                api.adminClients(companyId, options)
+            ]);
+
+            if (options.signal.aborted || !form.isConnected) return;
+
+            select(
+                "id_vehiculo", "Unidad disponible",
+                units.filter(v =>
+                    Number(v.activo) === 1 &&
+                    v.estado_comercial === "DISPONIBLE"
+                ),
+                "id_vehiculo", "nombre"
+            );
+
+            select(
+                "id_cliente", "Comprador",
+                clients.filter(c => Number(c.activo) === 1),
+                "id_cliente", "nombre"
+            );
+        }
+
+        if (action === "permissions") {
+            const [units, users] = await Promise.all([
+                api.adminUnits(companyId, options),
+                api.adminUsers(companyId, options)
+            ]);
+
+            if (options.signal.aborted || !form.isConnected) return;
+
+            select(
+                "id_vehiculo", "Unidad",
+                units.filter(v => Number(v.activo) === 1),
+                "id_vehiculo", "nombre"
+            );
+
+            select(
+                "id_usuario", "Usuario",
+                users.filter(u =>
+                    Number(u.activo) === 1 &&
+                    ["CLIENTE", "OPERADOR"].includes(u.rol)
+                ),
+                "id_usuario", "nombre"
+            );
+
+            check("monitoreo", "Permitir monitoreo");
+            check("historial", "Permitir historial");
+
+            fields.append(element(
+                "p",
+                "Control fisico y demos permanecen bloqueados.",
+                "alert alert-warning"
+            ));
+        }
+
+        save.disabled = false;
+        message.textContent = "";
+
+    } catch (error) {
+        if (!options.signal.aborted) {
+            message.textContent = error.message;
+        }
+        return;
+    }
+
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+
+        if (save.disabled || options.signal.aborted) return;
+
+        const data = Object.fromEntries(new FormData(form));
+
+        for (const key of Object.keys(data)) {
+            if (key.startsWith("id_")) {
+                data[key] = Number(data[key]);
+            }
+        }
+
+        if (action === "permissions") {
+            data.monitoreo = form.elements.monitoreo.checked;
+            data.historial = form.elements.historial.checked;
+        }
+
+        if (action === "sale" &&
+            !window.confirm("Confirmar la venta de esta unidad?")) {
+            return;
+        }
+
+        save.disabled = true;
+        cancel.disabled = true;
+        message.textContent = "Guardando...";
+
+        try {
+            const methods = {
+                unit: "adminCreateUnit",
+                sale: "adminSellUnit",
+                permissions: "adminUpdateUnitPermissions"
+            };
+
+            await api[methods[action]](
+                companyId, data, options
+            );
+
+            if (!options.signal.aborted) reload();
+
+        } catch (error) {
+            if (!options.signal.aborted) {
+                message.className = "alert alert-danger";
+                message.textContent =
+                    error.message || "No fue posible guardar.";
+            }
+        } finally {
+            save.disabled = false;
+            cancel.disabled = false;
+        }
+    });
+}
+
+
+async function renderDemoEditor(
+    target, api, companyId, options, reload, demoId = null
+) {
+    const form = element(
+        "form", undefined, "card card-body mb-3"
+    );
+
+    form.append(element(
+        "h3",
+        demoId ? "Editar secuencia" : "Nueva secuencia",
+        "h5"
+    ));
+
+    const vehicle = element("select", undefined, "form-select");
+    vehicle.required = true;
+
+    const name = element("input", undefined, "form-control");
+    name.required = true;
+    name.maxLength = 80;
+
+    const description = element(
+        "textarea", undefined, "form-control"
+    );
+
+    description.maxLength = 255;
+
+    for (const [label, node] of [
+        ["Unidad", vehicle],
+        ["Nombre de la demo", name],
+        ["Descripcion", description]
+    ]) {
+        const wrapper = element("label", undefined, "mb-3");
+        wrapper.append(
+            element("span", label, "form-label"), node
+        );
+        form.append(wrapper);
+    }
+
+    const stepArea = element("div");
+
+    const add = element(
+        "button",
+        "+ Agregar movimiento",
+        "btn btn-outline-warning mb-3"
+    );
+
+    add.type = "button";
+    add.disabled = true;
+
+    const total = element("p", "Duracion: 0 s");
+
+    const message = element("p", "Cargando...", "small");
+    message.setAttribute("role", "status");
+
+    const save = element(
+        "button", "Guardar secuencia", "btn btn-warning"
+    );
+
+    save.type = "submit";
+    save.disabled = true;
+
+    const cancel = element(
+        "button", "Cancelar", "btn btn-outline-secondary"
+    );
+
+    cancel.type = "button";
+    cancel.onclick = () => form.remove();
+
+    const actions = element("div", undefined, "d-flex gap-2");
+    actions.append(save, cancel);
+
+    form.append(
+        stepArea, add, total, message, actions
+    );
+
+    target.replaceChildren(form);
+
+    let commands = [];
+    let steps = [];
+    let loading = 0;
+    let busy = false;
+
+    const alive = () =>
+        form.isConnected && !options.signal.aborted;
+
+    function updateTotal() {
+        const ms = steps.reduce(
+            (sum, s) => sum + s.duracion_ms + s.pausa_ms, 0
+        );
+
+        total.textContent =
+            "Duracion total: " + (ms / 1000).toFixed(2) + " s";
+    }
+
+    function renderSteps() {
+        stepArea.replaceChildren();
+
+        steps.forEach((step, index) => {
+            const row = element(
+                "div", undefined, "border rounded p-3 mb-2"
+            );
+
+            row.append(element("strong", "Paso " + (index + 1)));
+
+            const command = element(
+                "select", undefined, "form-select my-2"
+            );
+
+            command.required = true;
+
+            for (const c of commands) {
+                command.add(
+                    new Option(c.nombre, String(c.id_comando))
+                );
+            }
+
+            command.value = String(step.id_comando);
+
+            command.onchange = () => {
+                step.id_comando = Number(command.value);
+            };
+
+            row.append(command);
+
+            for (const [key, label, min] of [
+                ["duracion_ms", "Duracion (ms)", 100],
+                ["pausa_ms", "Pausa (ms)", 0]
+            ]) {
+                const wrapper = element(
+                    "label", undefined, "d-block mb-2"
+                );
+
+                const input = element(
+                    "input", undefined, "form-control"
+                );
+
+                input.type = "number";
+                input.min = min;
+                input.max = 10000;
+                input.step = 1;
+                input.required = true;
+                input.value = step[key];
+
+                input.oninput = () => {
+                    step[key] = Number(input.value);
+                    updateTotal();
+                };
+
+                wrapper.append(
+                    element("span", label),
+                    input
+                );
+
+                row.append(wrapper);
+            }
+
+            const controls = element(
+                "div", undefined, "d-flex gap-2"
+            );
+
+            for (const [label, direction] of [
+                ["Subir", -1], ["Bajar", 1]
+            ]) {
+                const button = element(
+                    "button", label,
+                    "btn btn-sm btn-outline-secondary"
+                );
+
+                button.type = "button";
+
+                button.disabled =
+                    index + direction < 0 ||
+                    index + direction >= steps.length;
+
+                button.onclick = () => {
+                    if (busy) return;
+
+                    const next = index + direction;
+
+                    [steps[index], steps[next]] =
+                        [steps[next], steps[index]];
+
+                    renderSteps();
+                };
+
+                controls.append(button);
+            }
+
+            const remove = element(
+                "button", "Eliminar",
+                "btn btn-sm btn-outline-danger"
+            );
+
+            remove.type = "button";
+
+            remove.onclick = () => {
+                if (busy) return;
+                steps.splice(index, 1);
+                renderSteps();
+            };
+
+            controls.append(remove);
+
+            row.append(controls);
+            stepArea.append(row);
+        });
+
+        updateTotal();
+        save.disabled = busy || steps.length === 0;
+        add.disabled = busy || !commands.length ||
+            steps.length >= 30;
+    }
+
+    async function loadCommands(initialSteps = []) {
+        const requestId = ++loading;
+
+        save.disabled = true;
+        add.disabled = true;
+        steps = [];
+        commands = [];
+        renderSteps();
+
+        if (!vehicle.value) return;
+
+        try {
+            const rows = await api.adminDemoCommands(
+                companyId,
+                Number(vehicle.value),
+                options
+            );
+
+            if (!alive() || requestId !== loading) return;
+
+            commands = rows;
+            steps = initialSteps.map(s => ({
+                id_comando: s.id_comando,
+                duracion_ms: s.duracion_ms,
+                pausa_ms: s.pausa_ms
+            }));
+
+            message.textContent = commands.length
+                ? "Secuencia en borrador. Ejecucion bloqueada."
+                : "Sin comandos compatibles.";
+
+            renderSteps();
+
+        } catch (error) {
+            if (alive() && requestId === loading) {
+                message.textContent = error.message;
+            }
+        }
+    }
+
+    try {
+        const units = await api.adminUnits(companyId, options);
+
+        if (!alive()) return;
+
+        vehicle.add(new Option("Seleccionar unidad", ""));
+
+        for (const unit of units.filter(
+            v => Number(v.activo) === 1
+        )) {
+            vehicle.add(new Option(
+                unit.nombre, String(unit.id_vehiculo)
+            ));
+        }
+
+        if (demoId) {
+            const demo = await api.adminDemoDetail(
+                companyId, demoId, options
+            );
+
+            if (!alive()) return;
+
+            vehicle.value = String(demo.id_vehiculo);
+            vehicle.disabled = true;
+            name.value = demo.nombre;
+            description.value = demo.descripcion ?? "";
+
+            await loadCommands(demo.pasos);
+        } else {
+            message.textContent = "Selecciona una unidad.";
+        }
+
+    } catch (error) {
+        if (alive()) message.textContent = error.message;
+        return;
+    }
+
+    vehicle.onchange = () => loadCommands();
+
+    add.onclick = () => {
+        if (busy || !commands.length || steps.length >= 30) {
+            return;
+        }
+
+        steps.push({
+            id_comando: commands[0].id_comando,
+            duracion_ms: 500,
+            pausa_ms: 200
+        });
+
+        renderSteps();
+    };
+
+    form.onsubmit = async event => {
+        event.preventDefault();
+
+        if (!alive() || busy || !steps.length) return;
+
+        busy = true;
+        save.disabled = true;
+        add.disabled = true;
+        cancel.disabled = true;
+
+        const body = {
+            id_vehiculo: Number(vehicle.value),
+            nombre: name.value.trim(),
+            descripcion: description.value.trim() || null,
+            pasos: steps.map(s => ({...s}))
+        };
+
+        message.textContent = "Guardando secuencia...";
+
+        try {
+            await api.adminSaveDemo(
+                companyId, body, demoId, options
+            );
+
+            if (alive()) reload();
+
+        } catch (error) {
+            if (alive()) {
+                message.className = "alert alert-danger";
+                message.textContent = error.message;
+            }
+        } finally {
+            busy = false;
+            cancel.disabled = false;
+
+            if (alive()) renderSteps();
+        }
+    };
+}
+
+
+function renderGuestActions(
+    target, api, companyId, options, reload, key, rows
+) {
+    const table = target.querySelector("table");
+
+    const notice = element("div");
+    target.prepend(notice);
+
+    table.tHead.rows[0].append(
+        element("th", "Acciones")
+    );
+
+    let busy = false;
+
+    async function perform(callback, refresh = true) {
+        if (busy || options.signal.aborted) return;
+
+        busy = true;
+        notice.replaceChildren();
+
+        try {
+            const result = await callback();
+
+            if (options.signal.aborted) return;
+
+            if (refresh) reload();
+
+            return result;
+
+        } catch (error) {
+            if (!options.signal.aborted) {
+                notice.append(element(
+                    "p",
+                    error.message,
+                    "alert alert-danger"
+                ));
+            }
+        } finally {
+            busy = false;
+        }
+    }
+
+    function button(cell, label, style, handler) {
+        const node = element(
+            "button",
+            label,
+            "btn btn-sm me-2 mb-1 " + style
+        );
+
+        node.type = "button";
+        node.onclick = handler;
+        cell.append(node);
+    }
+
+    rows.forEach((row, index) => {
+        const cell = table.tBodies[0]
+            .rows[index].insertCell();
+
+        if (key === "catalogo") {
+            const visible =
+                Number(row.visible_catalogo) === 1;
+
+            if (
+                !visible &&
+                !["DISPONIBLE", "EXHIBICION"]
+                    .includes(row.estado_comercial)
+            ) {
+                cell.textContent = "No disponible";
+                return;
+            }
+
+            button(
+                cell,
+                visible ? "Ocultar" : "Publicar",
+                "btn-outline-warning",
+                () => {
+                    if (visible && !confirm(
+                        "Ocultar y revocar accesos de invitados?"
+                    )) return;
+
+                    perform(() => api.adminPublish(
+                        companyId,
+                        {
+                            id_vehiculo: row.id_vehiculo,
+                            visible: !visible
+                        },
+                        options
+                    ));
+                }
+            );
+
+            if (visible) {
+                button(
+                    cell,
+                    "Generar acceso",
+                    "btn-outline-success",
+                    async () => {
+                        const value = prompt(
+                            "Duracion del acceso (1-30 minutos)",
+                            "5"
+                        );
+
+                        if (value === null) return;
+
+                        const minutos = Number(value);
+
+                        if (
+                            !Number.isInteger(minutos)
+                            || minutos < 1
+                            || minutos > 30
+                        ) {
+                            alert("Duracion invalida");
+                            return;
+                        }
+
+                        const result = await perform(
+                            () => api.adminCreateGuest(
+                                companyId,
+                                {
+                                    id_vehiculo: row.id_vehiculo,
+                                    minutos
+                                },
+                                options
+                            ),
+                            false
+                        );
+
+                        if (!result) return;
+
+                        notice.append(element(
+                            "p",
+                            "Acceso temporal generado. Copia el token ahora.",
+                            "alert alert-success"
+                        ));
+
+                        const token = element(
+                            "input",
+                            undefined,
+                            "form-control mb-2"
+                        );
+
+                        token.value = result.token;
+                        token.readOnly = true;
+
+                        token.onclick = () => token.select();
+
+                        notice.append(
+                            token,
+                            element(
+                                "p",
+                                "Expira: " + result.fecha_expiracion,
+                                "text-secondary"
+                            )
+                        );
+                    }
+                );
+            }
+        }
+
+        if (key === "invitados") {
+            if (row.estado !== "ACTIVA") {
+                cell.textContent = "-";
+                return;
+            }
+
+            button(
+                cell,
+                "Revocar",
+                "btn-outline-danger",
+                () => {
+                    if (!confirm("Revocar este acceso?")) return;
+
+                    perform(() => api.adminRevokeGuest(
+                        companyId,
+                        row.id_sesion_invitado,
+                        options
+                    ));
+                }
+            );
+        }
+    });
+
+    if (!rows.length) {
+        table.tBodies[0].rows[0].cells[0].colSpan =
+            tables[key].columns.length + 1;
+    }
+}
+
 export function createAdministration(api) {
     const nav = document.getElementById("admin-navigation");
     const content = document.getElementById("admin-content");
@@ -841,6 +1703,62 @@ export function createAdministration(api) {
 
                 if (!valid()) return;
 
+                if (key === "demos") {
+                    const editor = element("div");
+                    const selectedCompany = companyId;
+
+                    const button = element(
+                        "button",
+                        "+ Nueva demo",
+                        "btn btn-warning mb-3"
+                    );
+
+                    button.type = "button";
+
+                    button.onclick = () => renderDemoEditor(
+                        editor, api, selectedCompany,
+                        options, () => render(user, key)
+                    );
+
+                    target.append(button, editor);
+                }
+
+                if (
+                    key === "unidades" ||
+                    key === "asignaciones" ||
+                    key === "permisos"
+                ) {
+                    const editor = element("div");
+                    const selectedCompany = companyId;
+
+                    const action = {
+                        unidades: "unit",
+                        asignaciones: "sale",
+                        permisos: "permissions"
+                    }[key];
+
+                    const labels = {
+                        unit: "+ Nueva unidad",
+                        sale: "+ Registrar venta",
+                        permissions: "Modificar permisos"
+                    };
+
+                    const button = element(
+                        "button", labels[action],
+                        "btn btn-warning mb-3"
+                    );
+
+                    button.type = "button";
+
+                    button.onclick = () => renderCommercialEditor(
+                        editor, api, selectedCompany,
+                        options, () => render(user, key),
+                        action
+                    );
+
+                    target.append(button, editor);
+                }
+
                 if (key === "usuarios") {
                     const editor = element("div");
                     const selectedCompany = companyId;
@@ -887,6 +1805,55 @@ export function createAdministration(api) {
                     rows,
                     config.columns
                 );
+
+                if (key === "catalogo" || key === "invitados") {
+                    renderGuestActions(
+                        target, api, companyId,
+                        options, () => render(user, key),
+                        key, rows
+                    );
+                }
+
+                if (key === "demos") {
+                    const editor = target.firstElementChild.nextElementSibling;
+                    const table = target.querySelector("table");
+                    const selectedCompany = companyId;
+
+                    table.tHead.rows[0].append(
+                        element("th", "Acciones")
+                    );
+
+                    rows.forEach((demo, index) => {
+                        const cell = table.tBodies[0]
+                            .rows[index].insertCell();
+
+                        if (Number(demo.activo) === 1) {
+                            cell.textContent = "Protegida";
+                            return;
+                        }
+
+                        const edit = element(
+                            "button",
+                            "Editar secuencia",
+                            "btn btn-sm btn-outline-warning"
+                        );
+
+                        edit.type = "button";
+
+                        edit.onclick = () => renderDemoEditor(
+                            editor, api, selectedCompany,
+                            options, () => render(user, key),
+                            demo.id_demo
+                        );
+
+                        cell.append(edit);
+                    });
+
+                    if (!rows.length) {
+                        table.tBodies[0].rows[0].cells[0].colSpan =
+                            config.columns.length + 1;
+                    }
+                }
 
                 if (key === "usuarios") {
                     const editor = target.firstElementChild.nextElementSibling;
