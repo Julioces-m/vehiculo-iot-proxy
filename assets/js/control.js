@@ -16,7 +16,7 @@ import { createRealSequence } from "./twin-real-sequence.js";
 // TWIN_REAL_ARMING_V1
 
 const isDemo = () => getTwinMode() === "DEMO";
-const SEQUENCES_ENABLED = false;
+const SEQUENCES_ENABLED = true; // Solo excavadora original, con catálogo y armado verificados.
 
 import { CONFIG } from "./config.js";
 import { bindJoystick } from "./joystick-input.js";
@@ -335,7 +335,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     api,
 
     canContinue: context => Boolean(
-      SEQUENCES_ENABLED &&
+      realSequenceAllowed() &&
       !isDemo() &&
       armed &&
       current === context &&
@@ -538,8 +538,16 @@ export function createControl(api, { confirmMovement, onDenied }) {
     }
   }
 
+  function realSequenceAllowed() {
+    if (!SEQUENCES_ENABLED || Number(current?.vehicle?.id_vehiculo) !== 1 || company() !== null) return false;
+    if (!allowed("demos.ejecutar") || !allowed("vehiculos.controlar")) return false;
+    const catalog = commandCatalog();
+    return Object.entries(LOCAL_COMMANDS).every(([code, name]) =>
+      catalog.some(row => Number(row.codigo) === Number(code) && row.nombre === name));
+  }
+
   function demoCatalog() {
-    if (!isDemo() && !SEQUENCES_ENABLED) return [];
+    if (!isDemo() && !realSequenceAllowed()) return [];
     return (current?.detail?.demos ?? []).filter(row => Number(row.activo ?? row.activa) === 1);
   }
 
@@ -589,7 +597,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
   function showDescription() {
     const demo = demoCatalog().find(row => String(row.id_demo) === picker.value);
-    tell("demo-description", demo?.descripcion || "Selecciona una secuencia disponible.");
+    tell("demo-description", !isDemo() && !realSequenceAllowed()
+      ? "Secuencias REAL restringidas a la excavadora original con catálogo y permisos verificados."
+      : demo?.descripcion || (demoCatalog().length ? "Selecciona una secuencia disponible." : "No hay secuencias activas autorizadas para esta unidad."));
     renderControls();
   }
 
@@ -803,7 +813,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       return;
     }
 
-    if (!SEQUENCES_ENABLED ||
+    if (!realSequenceAllowed() ||
         !armed ||
         !realReady() ||
         !canExecuteDemo() ||
