@@ -6,6 +6,7 @@
     <title>Industrial IoT - Catalogo publico</title>
     <link rel="stylesheet" href="./assets/css/bootstrap.min.css">
     <link rel="icon" href="./assets/favicon/favicon.svg">
+    <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head>
 <body class="bg-dark text-light">
     <main class="container py-5">
@@ -34,6 +35,35 @@
         </a>
     </main>
 
-    <script type="module" src="./assets/js/catalogo-publico.js"></script>
+    <script type="module">
+import {api} from "./assets/js/api.js?v=54-demos-v4";
+const $=id=>document.getElementById(id), form=$("guest-form"), status=$("guest-status"), catalog=$("catalog");
+const panel=document.createElement("section");
+panel.className="card card-body mt-4";panel.hidden=true;
+panel.innerHTML='<h2 class="text-warning" id="g-title"></h2><p id="g-model"></p><p>Tiempo restante: <strong id="g-clock"></strong></p><p class="text-warning">SIMULACIÓN LOCAL — sin conexión al vehículo físico</p><div id="g-view" style="height:clamp(240px,45vw,420px);background:#19212b"></div><p id="g-status" role="status"></p><div class="d-flex flex-wrap gap-2" id="g-controls"></div><div class="d-flex flex-wrap gap-2 mt-3"><button class="btn btn-warning" id="g-demo" disabled>Demo virtual</button><button class="btn btn-outline-danger" id="g-stop" disabled>Detener</button><button class="btn btn-outline-light" id="g-reset" disabled>Restablecer</button><button class="btn btn-outline-secondary" id="g-close">Cerrar acceso</button></div>';
+form.parentElement.after(panel);
+let session=null, gen=0, view=null, busy=false, queue=[], next=0;
+const commands=["AVANZAR","RETROCEDER","GIRAR_IZQUIERDA","GIRAR_DERECHA","SUBIR_BRAZO","BAJAR_BRAZO","ABRIR_PALA","CERRAR_PALA","LUZ"];
+const demo=["AVANZAR","GIRAR_IZQUIERDA","SUBIR_BRAZO","ABRIR_PALA","CERRAR_PALA","BAJAR_BRAZO","RETROCEDER","DETENER"];
+function el(tag,value,cls){const n=document.createElement(tag);n.textContent=value??"";if(cls)n.className=cls;return n;}
+async function load(){try{const rows=await api.publicCatalog();catalog.replaceChildren();for(const u of rows){const col=el("div","","col-md-6 col-lg-4"),card=el("div","","card card-body h-100");card.append(el("h2",u.nombre,"h5 text-warning"),el("p",u.modelo),el("p",u.descripcion),el("strong",Number(u.disponible)===1?"Disponible":"Reservada"));col.append(card);catalog.append(col);}if(!rows.length)catalog.append(el("p","No hay unidades publicadas."));}catch(e){catalog.textContent=e.message;}}
+function validate(r){const raw=String(r.fecha_expiracion??"").replace(" ","T");const end=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(raw)?raw:raw+"Z");if(r.modo!=="SOLO_CONSULTA"||r.control_habilitado!==false||!Number.isFinite(end)||end<=Date.now())throw Error("Sesión no válida");return end;}
+function valid(){return session&&Date.now()<session.end;}
+function stop(){queue=[];view?.m.stop();$("g-status").textContent="Simulación detenida.";}
+function close(message){++gen;stop();session=null;busy=false;panel.hidden=true;form.hidden=false;status.textContent=message;load();}
+function tick(){if(!session)return;if(!valid()){close("Sesión expirada.");return;}const s=Math.ceil((session.end-Date.now())/1000);$("g-clock").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+async function check(){if(!session||busy)return;const g=gen,s=session;busy=true;try{const r=await api.guestAccess(s.token);const end=validate(r);if(g!==gen)return;if(r.id_vehiculo!==s.id||r.modelo!==s.model)throw Error("Unidad modificada");s.end=Math.min(s.end,end);tick();}catch(e){if(g===gen)close("Acceso finalizado: "+e.message);}finally{if(g===gen)busy=false;}}
+function move(cmd){if(!valid()||!view||session.model!=="Modelo X"||document.hidden)return;view.m.start(cmd,performance.now(),700);$("g-status").textContent="Simulación: "+cmd.replaceAll("_"," ");}
+async function setup(g){const [T,{OrbitControls},{buildTwin},{TwinMotion,initialPose}]=await Promise.all([import("three"),import("three/addons/controls/OrbitControls.js"),import("./assets/js/twin-model.js"),import("./assets/js/twin-motion.js")]);if(g!==gen||!valid())return;if(!view){const host=$("g-view"),scene=new T.Scene();scene.background=new T.Color(0x19212b);const camera=new T.PerspectiveCamera(42,1,.001,10),renderer=new T.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));host.append(renderer.domElement);const orbit=new OrbitControls(camera,renderer.domElement);orbit.enableDamping=true;orbit.minDistance=.05;orbit.maxDistance=.8;camera.position.set(.125,.085,.145);orbit.target.set(.025,.045,0);orbit.update();scene.add(new T.HemisphereLight(0xffffff,0x46516a,2));const sun=new T.DirectionalLight(0xffffff,3);sun.position.set(.2,.4,.1);scene.add(sun,new T.GridHelper(.8,32,0x555d67,0x414952));const twin=buildTwin(),m=new TwinMotion();scene.add(twin.root);view={m,initialPose};new ResizeObserver(()=>{if(host.clientWidth&&host.clientHeight){renderer.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/host.clientHeight;camera.updateProjectionMatrix();}}).observe(host);let last=performance.now();function frame(now){requestAnimationFrame(frame);const dt=(now-last)/1000;last=now;if(!valid()||document.hidden||session.model!=="Modelo X"){m.stop();queue=[];return;}if(queue.length&&now>=next){move(queue.shift());next=now+950;}m.step(now,dt);twin.update(m.pose);orbit.update();renderer.render(scene,camera);}requestAnimationFrame(frame);}view.m.stop();view.m.pose=view.initialPose();$("g-controls").replaceChildren();for(const c of commands){const b=el("button",c.replaceAll("_"," "),"btn btn-sm btn-outline-warning");b.type="button";b.onclick=()=>{stop();move(c);};$("g-controls").append(b);}for(const id of ["g-demo","g-stop","g-reset"])$(id).disabled=false;$("g-status").textContent="Simulación lista. Arrastra para girar la vista.";}
+form.onsubmit=async e=>{e.preventDefault();const token=$("token").value.trim();$("token").value="";const g=++gen,button=form.querySelector("button");button.disabled=true;status.textContent="Verificando...";try{const r=await api.guestAccess(token),end=validate(r);if(g!==gen)return;session={token,end,id:r.id_vehiculo,model:r.modelo};$("g-title").textContent=r.nombre;$("g-model").textContent=r.modelo;panel.hidden=false;form.hidden=true;status.textContent="Acceso autorizado. Solo consulta y simulación local.";const supported=r.modelo==="Modelo X";$("g-view").hidden=!supported;$("g-controls").replaceChildren();for(const id of ["g-demo","g-stop","g-reset"])$(id).disabled=true;$("g-status").textContent=supported?"Cargando visor...":"Gemelo digital no disponible para este modelo.";tick();load();if(supported)try{await setup(g);}catch(err){if(g===gen)$("g-status").textContent="Visor no disponible: "+err.message;}}catch(err){if(g===gen)close(err.message);}finally{button.disabled=false;}};
+$("g-demo").onclick=()=>{if(valid()&&view){stop();queue=[...demo];next=performance.now();}};
+$("g-stop").onclick=stop;
+$("g-reset").onclick=()=>{if(valid()&&view){stop();view.m.pose=view.initialPose();}};
+$("g-close").onclick=()=>close("Acceso cerrado en este navegador. La reserva sigue vigente hasta su expiración o revocación.");
+window.addEventListener("blur",stop);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stop();else check();});
+window.addEventListener("pagehide",()=>{session=null;++gen;stop();});
+setInterval(tick,250);setInterval(check,5000);load();
+    </script>
 </body>
 </html>
