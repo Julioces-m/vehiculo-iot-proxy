@@ -1,6 +1,8 @@
 import { CONFIG } from "./config.js";
 
-const REFRESH_KEY = "vehiculo_iot_refresh_token";
+const REFRESH_KEY = CONFIG.LOCAL_LAB
+    ? "vehiculo_iot_refresh_token_lab43"
+    : "vehiculo_iot_refresh_token";
 let accessToken;
 let accessExpiresAt = 0;
 let generation = 0;
@@ -132,6 +134,25 @@ async function logout() {
 const getCurrentUser = () => request("/api/v1/auth/me");
 
 export const api = {
+
+  adminCompanies: options =>
+    request("/api/v1/admin/empresas", options),
+
+  adminDashboard: (companyId, options) =>
+    request("/api/v1/admin/dashboard", forCompany(options, companyId)),
+
+  adminUsers: (companyId, options) =>
+    request("/api/v1/admin/usuarios", forCompany(options, companyId)),
+
+  adminClients: (companyId, options) =>
+    request("/api/v1/admin/clientes", forCompany(options, companyId)),
+
+  adminUnits: (companyId, options) =>
+    request("/api/v1/admin/unidades", forCompany(options, companyId)),
+
+  adminAssignments: (companyId, options) =>
+    request("/api/v1/admin/asignaciones", forCompany(options, companyId)),
+
   login,
   logout,
   getCurrentUser,

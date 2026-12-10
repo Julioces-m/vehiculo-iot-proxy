@@ -15,7 +15,7 @@ import { VehicleSocket } from "./websocket.js";
 const get = id => document.getElementById(id);
 const pickers = [...document.querySelectorAll("[data-vehicle-picker]")];
 const connectivity = createConnectivity(api, updateHistoryScope);
-const renderAdministration = createAdministration();
+const renderAdministration = createAdministration(api);
 const monitor = createMonitoring({ refresh: () => reconcile() });
 console.info("[API54]", {
     demoSteps: typeof api.demoSteps,
@@ -105,7 +105,7 @@ function renderPickers(loading = false) {
 
 function renderAdminView() {
   if (route === "administracion") {
-    renderAdministration(session?.user, adminSection, session?.vehiclesLoaded ? session.vehicles : null);
+    renderAdministration(session?.user, adminSection);
   }
 }
 
@@ -319,7 +319,7 @@ function signedOut() {
   connectivity.stop();
   clearInterval(clockTimer);
   clearInterval(auditTimer);
-  get("admin-content").replaceChildren();
+  renderAdministration.clear();
   get("user-name").textContent = "";
   get("user-role").textContent = "";
   get("dashboard").hidden = true;
@@ -332,6 +332,9 @@ for (const picker of pickers) {
 
 startNavigation((nextRoute, section) => {
   if (route === "control" && nextRoute !== route) control.interrupt();
+  if (route === "administracion" && nextRoute !== route) {
+    renderAdministration.clear();
+  }
   const enteredMonitoring = route !== nextRoute && nextRoute === "monitoreo";
   route = nextRoute;
   adminSection = section;
