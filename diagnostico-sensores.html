@@ -1,0 +1,30 @@
+﻿<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnostico de sensores IoT</title>
+<link rel="stylesheet" href="./assets/css/bootstrap.min.css">
+</head>
+<body class="bg-dark text-light p-3">
+
+<h2>Diagnostico 5.4 - Sensores IoT</h2>
+
+<p>DEMO - Sin movimientos fisicos</p>
+
+<button id="start" class="btn btn-warning w-100 mb-3">
+Activar sensores
+</button>
+
+<button id="calibrate" class="btn btn-secondary w-100 mb-3">
+Calibrar
+</button>
+
+<pre id="readings" class="border rounded p-3">Sin lecturas</pre>
+
+<h3 id="command" class="text-warning">DETENER</h3>
+
+<script type="module" src="./assets/js/modalities/sensors/sensor-diagnostic.js"></script>
+
+</body>
+</html>

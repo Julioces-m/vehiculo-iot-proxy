@@ -66,3 +66,61 @@
     display: none !important;
 }
 
+
+/* TWIN_INSPECTION_V1 */
+
+.twin-inspection {
+    padding: 14px;
+    margin-top: 12px;
+    border: 1px solid #414950;
+    border-radius: 12px;
+    background: #171c20;
+}
+
+.twin-view-buttons {
+    display: grid;
+    grid-template-columns: repeat(
+        auto-fit,
+        minmax(120px, 1fr)
+    );
+    gap: 8px;
+    margin-block: 12px;
+}
+
+.twin-view-buttons button {
+    min-height: 44px;
+}
+
+.twin-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+}
+
+.twin-metrics > div {
+    background: #242a30;
+    border-radius: 8px;
+    padding: 10px;
+    text-align: center;
+}
+
+.twin-metrics small {
+    display: block;
+    color: #a8b5c2;
+    font-size: .72rem;
+}
+
+.twin-metrics strong {
+    display: block;
+    margin-top: 4px;
+    color: #ffda75;
+    font-size: 1rem;
+}
+
+#twin-view-label {
+    color: #a8b5c2;
+    text-align: center;
+    margin-top: 10px;
+    margin-bottom: 0;
+}
+
