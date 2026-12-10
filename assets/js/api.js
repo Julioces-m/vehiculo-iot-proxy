@@ -135,6 +135,42 @@ const getCurrentUser = () => request("/api/v1/auth/me");
 
 export const api = {
 
+  adminUpdateUser: (companyId, userId, body, options) =>
+    request(
+      `/api/v1/admin/usuarios/${userId}`,
+      forCompany({
+        ...options, method: "PATCH", body
+      }, companyId)
+    ),
+
+  adminChangeUserPassword: (companyId, userId, body, options) =>
+    request(
+      `/api/v1/admin/usuarios/${userId}/password`,
+      forCompany({
+        ...options, method: "PATCH", body
+      }, companyId)
+    ),
+
+  adminSetUserStatus: (companyId, userId, body, options) =>
+    request(
+      `/api/v1/admin/usuarios/${userId}/estado`,
+      forCompany({
+        ...options, method: "PATCH", body
+      }, companyId)
+    ),
+
+
+  adminCreateUser: (companyId, body, options) =>
+    request(
+      "/api/v1/admin/usuarios",
+      forCompany({
+        ...options,
+        method: "POST",
+        body
+      }, companyId)
+    ),
+
+
   adminCreateClient: (companyId, body, options) =>
     request(
       "/api/v1/admin/clientes",
