@@ -9,12 +9,13 @@ import {
   TwinVoiceCommand
 } from "../../assets/js/modalities/voice/twin-voice-command.js";
 
-function setup(initialMode = "DEMO") {
+function setup(initialMode = "DEMO", real) {
   const calls = [];
   let mode = initialMode;
 
   const manager = createInputManager({
     getMode: () => mode,
+    real,
     dispatch(code) {
       calls.push(code);
       return true;
@@ -93,6 +94,31 @@ test("Voz bloqueada en REAL", async () => {
   );
 
   assert.deepEqual(env.calls, []);
+});
+
+test("Voz REAL espera confirmación individual y el resultado del pulso", async () => {
+  const calls = [];
+  let finish;
+  const pulse = new Promise(resolve => { finish = resolve; });
+  const env = setup("REAL", {
+    ready: () => true,
+    permits: () => true,
+    start(code, duration) {
+      calls.push([code, duration]);
+      return pulse;
+    },
+    stop() {},
+    emergencyStop: () => true
+  });
+  assert.equal(env.controller.setMode("remote"), true);
+  await env.propose();
+  assert.deepEqual(calls, []);
+  const confirmation = env.controller.confirm();
+  assert.equal(await env.controller.confirm(), false);
+  assert.deepEqual(calls, [[1, 500]]);
+  finish(true);
+  assert.equal(await confirmation, true);
+  assert.equal(env.manager.isBusy(), false);
 });
 
 test("STOP libera la modalidad de voz", async () => {

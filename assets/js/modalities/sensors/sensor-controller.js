@@ -239,7 +239,7 @@ export function createSensorController({
         const code = defaults[activeGesture]?.[0];
 
         if (!manager.submit("sensors", token, code)) {
-          release("Orden virtual rechazada");
+          release("Orden rechazada");
           return;
         }
 

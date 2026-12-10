@@ -261,3 +261,73 @@ test("Heartbeat no autoriza entradas en REAL", () => {
 
   f.manager.release();
 });
+
+test("REAL descarta la entrada sostenida y el cambio directo hasta volver a neutro", () => {
+  const commands = [];
+  let stopping = false;
+  const manager = createInputManager({
+    getMode: () => "REAL",
+    dispatch: () => assert.fail("Se invocó el visor DEMO"),
+    real: {
+      ready: () => true,
+      permits: code => code <= 4,
+      start(code) {
+        if (stopping) return null;
+        commands.push(code);
+        return Promise.resolve(true);
+      },
+      stop() { stopping = true; commands.push(11); }
+    }
+  });
+  const token = manager.acquire("vision");
+  assert.equal(manager.acquire("sensors"), null);
+  assert.equal(manager.submit("vision", token, 1), true);
+  assert.equal(manager.submit("vision", token, 1), true);
+  assert.equal(manager.submit("vision", token, 4), true);
+  assert.deepEqual(commands, [1, 11]);
+  manager.pause("vision", token);
+  manager.submit("vision", token, 4);
+  stopping = false;
+  manager.submit("vision", token, 4);
+  assert.deepEqual(commands, [1, 11, 11]);
+  manager.pause("vision", token);
+  stopping = false;
+  manager.submit("vision", token, 4);
+  assert.equal(commands.at(-1), 4);
+  manager.pause("vision", token, { neutral: false });
+  stopping = false;
+  manager.submit("vision", token, 1);
+  assert.equal(commands.at(-1), 11);
+  manager.pause("vision", token, { neutral: true });
+  manager.submit("vision", token, 1);
+  assert.equal(commands.at(-1), 1);
+  manager.release();
+  assert.equal(manager.submit("vision", token, 1), false);
+});
+
+test("REAL detiene al perder la autorización o el heartbeat", async () => {
+  let ready = true;
+  let stops = 0;
+  const manager = createInputManager({
+    getMode: () => "REAL",
+    dispatch: () => assert.fail("Se invocó el visor DEMO"),
+    timeoutMs: 30,
+    real: {
+      ready: () => ready,
+      permits: () => true,
+      start: () => Promise.resolve(true),
+      stop() { stops++; }
+    }
+  });
+  const token = manager.acquire("sensors");
+  manager.submit("sensors", token, 1);
+  ready = false;
+  assert.equal(manager.heartbeat("sensors", token), false);
+  assert.equal(stops, 1);
+  assert.equal(manager.acquire("sensors"), null);
+  ready = true;
+  manager.submit("sensors", manager.acquire("sensors"), 1);
+  await wait(100);
+  assert.equal(manager.snapshot().owner, "manual");
+  assert.equal(stops, 2);
+});

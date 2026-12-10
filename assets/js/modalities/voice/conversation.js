@@ -234,7 +234,7 @@ export class Conversation {
       this.chat("Tú", words);
       this.audio.cancelSegment();
       this.clear(this.timer);
-      return this.reply("Puedo interpretar los comandos de la excavadora, simularlos tras tu confirmación y detener la simulación. Di confirmar, cancelar o detente.", () => this.ready());
+      return this.reply("Puedo interpretar los comandos de la excavadora y ejecutarlos tras tu confirmación. Di confirmar, cancelar o detente.", () => this.ready());
     }
     if (!this.canSuggest(words)) {
       this.audio.cancelSegment();

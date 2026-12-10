@@ -54,7 +54,7 @@ export function bindVoicePanel({
           " - " +
           state.proposal.duracion_ms + " ms"
         : state.active
-          ? "Movimiento virtual activo"
+          ? "Movimiento activo"
           : "DETENER";
 
     get("voice-confirm").disabled =

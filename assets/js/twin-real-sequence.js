@@ -104,7 +104,8 @@ export function createRealSequence({
         try {
             const response = await api.runDemo(
                 run.demoId,
-                run.companyId
+                run.companyId,
+                { canSend: () => valid(run) }
             );
 
             if (
@@ -169,6 +170,11 @@ export function createRealSequence({
             return true;
 
         } catch (error) {
+            if (error.detail?.estado === "envio_cancelado") {
+                active = null;
+                onStatus("Inicio cancelado", error.message);
+                return false;
+            }
             await stop(run, error.message);
 
             onUnsafe(error.message);

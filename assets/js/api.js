@@ -89,9 +89,14 @@ async function refreshSession() {
 
 async function request(path, options = {}) {
   const expected = generation;
-  const execute = token => sendRequest(path, {
-    ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` }
-  });
+  const execute = token => {
+    if (options.canSend && !options.canSend()) {
+      throw new ApiError("El control cambió antes de enviar la orden.", 409, { estado: "envio_cancelado" });
+    }
+    return sendRequest(path, {
+      ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` }
+    });
+  };
   options.signal?.throwIfAborted();
   const token = accessToken ?? await refreshSession();
   assertGeneration(expected);

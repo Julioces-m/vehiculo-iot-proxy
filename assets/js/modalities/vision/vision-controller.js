@@ -222,7 +222,7 @@ export function createVisionController({
       if (decision.type === "DISARM") {
         stop(decision.reason);
       } else if (decision.type === "PAUSE") {
-        if (!manager.pause("vision", token)) {
+        if (!manager.pause("vision", token, { neutral })) {
           stop("Autorizacion perdida");
         } else {
           previousCode = null;
@@ -243,7 +243,7 @@ export function createVisionController({
            now - lastDispatch >= DEMO_TIMING.renewalMs)
         ) {
           if (!manager.submit("vision", token, nextCode)) {
-            stop("Orden virtual rechazada");
+            stop("Orden rechazada");
           } else {
             previousCode = nextCode;
             sourceSide = mapped.sourceSide;
@@ -350,7 +350,7 @@ export function createVisionController({
     previousCode = null;
     lastDispatch = -Infinity;
 
-    message = "Vision habilitada en DEMO";
+    message = "Vision armada";
     publish();
 
     return true;

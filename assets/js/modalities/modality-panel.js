@@ -6,7 +6,11 @@ import { bindSensorPanel } from "./sensors/sensor-panel.js";
 
 import { getTwinMode } from "../twin-sync.js";
 
-export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}) {
+export function bindModalityPanel(manager, {
+  getVoiceContext = () => null,
+  auxiliaryAvailable = () => getTwinMode() === "DEMO",
+  changeModality = () => {}
+} = {}) {
   const get = id => document.getElementById(id);
 
   const manual = get("modality-manual");
@@ -26,7 +30,7 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
     manager,
     isSelected: () =>
       selected === "sensors" &&
-      getTwinMode() === "DEMO"
+      auxiliaryAvailable()
   });
 
   const voiceController = bindVoicePanel({
@@ -34,25 +38,26 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
     getContext: getVoiceContext,
     isSelected: () =>
       selected === "voice" &&
-      getTwinMode() === "DEMO"
+      auxiliaryAvailable()
   });
 
   function renderSelection() {
     const demo = getTwinMode() === "DEMO";
+    const available = auxiliaryAvailable();
 
     // TWIN_EXCLUSIVE_PANEL_V2
 
-    panel.hidden = selected !== "vision" || !demo;
+    panel.hidden = selected !== "vision" || !available;
 
     sensorPanel.hidden =
-      selected !== "sensors" || !demo;
+      selected !== "sensors" || !available;
 
-    sensors.disabled = !demo;
+    sensors.disabled = !available;
 
     voicePanel.hidden =
-      selected !== "voice" || !demo;
+      selected !== "voice" || !available;
 
-    voice.disabled = !demo;
+    voice.disabled = !available;
 
     voice.className = selected === "voice"
       ? "btn btn-warning"
@@ -72,7 +77,8 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
       String(selected === "sensors")
     );
 
-    const auxiliary = selected !== "manual" && demo;
+    const auxiliary = selected !== "manual" && available;
+    get("auxiliary-stop").hidden = !auxiliary;
 
     const controlView =
       document.querySelector('[data-view="control"]');
@@ -96,7 +102,7 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
       })
     );
 
-    vision.disabled = !demo;
+    vision.disabled = !available;
 
     manual.className = selected === "manual"
       ? "btn btn-warning"
@@ -168,63 +174,20 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
     renderSelection();
   }
 
-  function selectVoice() {
-    if (getTwinMode() !== "DEMO") return;
-    if (selected === "voice") return;
-
-    const stop = get("stop-button");
-
-    if (!stop || stop.disabled) return;
-
-    selectManual("Cambio a voz");
-
-    stop.click();
-
-    selected = "voice";
-
-    renderSelection();
-  }
-
-  function selectSensors() {
-    if (getTwinMode() !== "DEMO") return;
-    if (selected === "sensors") return;
-
-    const stop = get("stop-button");
-
-    if (!stop || stop.disabled) return;
-
-    selectManual("Cambio a sensores");
-
-    stop.click();
-
-    selected = "sensors";
-
-    renderSelection();
-  }
-
-  function selectVision() {
-    if (selected === "vision") return;
-
-    if (selected === "sensors" || selected === "voice") {
-      selectManual("Cambio a vision");
-    }
-    if (getTwinMode() !== "DEMO") return;
-
-    const stop = get("stop-button");
-
-    if (!stop || stop.disabled || manager.isBusy()) return;
-
-    stop.click();
-
-    selected = "vision";
-
+  function select(source) {
+    if (selected === source) return;
+    if (source !== "manual" && (!auxiliaryAvailable() ||
+        (getTwinMode() === "DEMO" && get("stop-button").disabled))) return;
+    changeModality();
+    selectManual("Cambio de modalidad");
+    selected = source;
     renderSelection();
   }
 
   async function startVision() {
     if (
       selected !== "vision" ||
-      getTwinMode() !== "DEMO" ||
+      !auxiliaryAvailable() ||
       loading ||
       document.hidden
     ) return;
@@ -245,7 +208,7 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
       if (
         generation !== attempt ||
         selected !== "vision" ||
-        getTwinMode() !== "DEMO"
+        !auxiliaryAvailable()
       ) return;
 
       if (!controller) {
@@ -271,11 +234,11 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
     }
   }
 
-  manual.addEventListener("click", () => selectManual());
+  manual.addEventListener("click", () => select("manual"));
 
-  vision.addEventListener("click", selectVision);
-  sensors.addEventListener("click", selectSensors);
-  voice.addEventListener("click", selectVoice);
+  vision.addEventListener("click", () => select("vision"));
+  sensors.addEventListener("click", () => select("sensors"));
+  voice.addEventListener("click", () => select("voice"));
 
   get("vision-start").addEventListener(
     "click",
@@ -290,7 +253,7 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
   get("vision-arm").addEventListener("click", () => {
     if (
       selected === "vision" &&
-      getTwinMode() === "DEMO"
+      auxiliaryAvailable()
     ) {
       controller?.arm();
     }
@@ -317,6 +280,14 @@ export function bindModalityPanel(manager, { getVoiceContext = () => null } = {}
 
   document.addEventListener("twin:mode", () => {
     selectManual("Cambio de modo");
+  });
+
+  document.addEventListener("modality:availability", () => {
+    if (selected !== "manual" && !auxiliaryAvailable()) {
+      selectManual("Control auxiliar no disponible");
+    } else {
+      renderSelection();
+    }
   });
 
   document.addEventListener("visibilitychange", () => {

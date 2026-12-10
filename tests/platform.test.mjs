@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "../assets/js/state.js";
-import { VehicleSocket } from "../assets/js/websocket.js";
+globalThis.window = { location: { hostname: "localhost" } };
+const { VehicleSocket } = await import("../assets/js/websocket.js");
 
 test("La selección guardada se filtra por identidad y vehículos activos autorizados", () => {
   const values = new Map();
@@ -71,4 +72,39 @@ test("Invalidar una conexión pendiente impide abrir el socket del vehículo ant
   } finally {
     globalThis.WebSocket = OriginalSocket;
   }
+});
+
+test("DETENER invalida el reenvío de un movimiento que esperaba renovar la sesión", async t => {
+  const { api } = await import("../assets/js/api.js");
+  const calls = [];
+  const tokens = { access_token: "acceso-local", refresh_token: "renovacion-local", expires_in: 10 };
+  const json = (data, status = 200) => Response.json(data, { status });
+  let startRefresh;
+  const refreshStarted = new Promise(resolve => { startRefresh = resolve; });
+  let finishRefresh;
+  const refreshResponse = new Promise(resolve => { finishRefresh = resolve; });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/login")) return json(tokens);
+    if (path.endsWith("/refresh")) {
+      startRefresh();
+      return refreshResponse;
+    }
+    const code = JSON.parse(options.body).comando;
+    calls.push(code);
+    return code === 11 ? json({ status: "ok" }) : json({ detail: "Token de prueba caducado" }, 401);
+  };
+
+  let armed = true;
+  await api.login("operador@example.test", "local");
+  const movement = api.move(1, 1, null, { canSend: () => armed });
+  await refreshStarted;
+  armed = false;
+  await api.move(1, 11, null, { keepalive: true });
+  finishRefresh(json({ ...tokens, access_token: "acceso-local-renovado" }));
+  await assert.rejects(movement, error => error.detail?.estado === "envio_cancelado");
+  assert.deepEqual(calls, [1, 11]);
 });

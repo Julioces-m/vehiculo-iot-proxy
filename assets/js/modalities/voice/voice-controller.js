@@ -40,6 +40,8 @@ export function createVoiceController({
     return isSelected() && !document.hidden;
   }
 
+  const authorizedCatalog = () => catalog.filter(row => manager.permits(row.codigo));
+
   function publish() {
     onState({
       starting,
@@ -88,7 +90,7 @@ export function createVoiceController({
   const command = new TwinVoiceCommand({
     manager,
 
-    catalog: () => catalog,
+    catalog: authorizedCatalog,
 
     update(state) {
       commandState = state;
@@ -199,7 +201,7 @@ export function createVoiceController({
 
         const checked = localProposal(
           result.transcripcion,
-          catalog
+          authorizedCatalog()
         );
 
         if (
@@ -214,7 +216,7 @@ export function createVoiceController({
         if (input.text) {
           const original = localProposal(
             input.text,
-            catalog
+            authorizedCatalog()
           );
 
           if (
@@ -268,7 +270,7 @@ export function createVoiceController({
 
     canSuggest(text) {
       try {
-        localProposal(text, catalog);
+        localProposal(text, authorizedCatalog());
         return true;
       } catch {
         return false;
@@ -344,6 +346,9 @@ export function createVoiceController({
       }
 
       catalog = rows;
+      if (!command.setMode(manager.isReal() ? "remote" : "local")) {
+        throw new Error("Modalidad de voz no autorizada");
+      }
 
       const mode = await recognition.mode(
         browserConsent

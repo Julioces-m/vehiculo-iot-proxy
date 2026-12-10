@@ -103,6 +103,17 @@ test("Descarta eventos duplicados", () => {
     assert.equal(events.length, 1);
 });
 
+test("DETENER confirmado bloquea movimientos retrasados incluso con el mismo timestamp", () => {
+    setup();
+    const stop = movement({ tipo_evento: "movimiento_individual", codigo: 11 });
+    assert.equal(receiveTwinEvent(stop), true);
+    assert.equal(receiveTwinEvent(movement({
+        tipo_evento: "movimiento_individual",
+        timestamp: stop.timestamp
+    })), false);
+    assert.ok(events.every(event => event.command === "DETENER"));
+});
+
 test("Detiene animacion al recibir demo_detener", () => {
     setup();
 

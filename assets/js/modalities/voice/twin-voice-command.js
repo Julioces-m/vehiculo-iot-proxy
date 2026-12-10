@@ -6,19 +6,11 @@ export class TwinVoiceCommand extends CommandController {
   constructor({ manager, ...options }) {
     super({
       ...options,
-      remoteReady: () => false,
-      move: async () => {
-        throw new Error("Voz REAL deshabilitada");
-      }
+      remoteReady: code => manager.isReal() && manager.permits(code ?? 11)
     });
 
     this.manager = manager;
     this.twinToken = null;
-  }
-
-  setMode(mode) {
-    if (mode !== "local") return false;
-    return super.setMode("local");
   }
 
   releaseTwin(reason) {
@@ -48,7 +40,6 @@ export class TwinVoiceCommand extends CommandController {
 
   async confirm() {
     if (
-      this.mode !== "local" ||
       this.state !== STATES.PROPOSAL ||
       !this.proposal ||
       this.active ||
@@ -79,8 +70,21 @@ export class TwinVoiceCommand extends CommandController {
 
     this.twinToken = token;
 
-    if (!this.manager.submit("voice", token, code)) {
-      this.disarm("Movimiento virtual rechazado", true);
+    if (this.mode === "remote") {
+      // El controlador compartido mantiene el enclavamiento entre órdenes.
+      this.remoteUncertain = false;
+      this.move = async (requested, valid) => {
+        if (requested === 11) {
+          if (await this.manager.stopReal()) return;
+        } else if (valid() &&
+            this.manager.submit("voice", token, requested, proposal.duracion_ms) &&
+            await this.manager.completion("voice", token)) {
+          return;
+        }
+        throw new Error("Movimiento o detención sin confirmar");
+      };
+    } else if (!this.manager.submit("voice", token, code)) {
+      this.disarm("Movimiento rechazado", true);
       return false;
     }
 
@@ -103,5 +107,14 @@ export class TwinVoiceCommand extends CommandController {
       this.disarm(error.message, true);
       return false;
     }
+  }
+
+  async stop(manual = true) {
+    if (this.mode === "remote") {
+      this.move = async () => {
+        if (!await this.manager.stopReal()) throw new Error("Detención sin confirmar");
+      };
+    }
+    return super.stop(manual);
   }
 }

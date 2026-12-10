@@ -24,15 +24,23 @@ function installFixtures() {
     { id_vehiculo: 2, id_empresa: 8, nombre: "Unidad de prueba B", activo: 1 }
   ];
   const companyPermissions = ["vehiculos.ver", "vehiculos.controlar", "vehiculos.monitorear", "demos.ver", "demos.ejecutar"];
+  const original = new URLSearchParams(location.search).has("original");
+  if (original) list[0].id_empresa = null;
   const user = {
     id_usuario: 42, nombre: "Operadora", apellidos: "de prueba", roles: ["USUARIO"],
-    permisos_globales: [], permisos_por_empresa: { 8: companyPermissions }
+    permisos_globales: original ? companyPermissions : [], permisos_por_empresa: { 8: companyPermissions }
   };
   const commands = {
     1: [{ codigo: 1, nombre: "AVANZAR", activo: 1 }, { codigo: 4, nombre: "DERECHA", activo: 1 },
       { codigo: 11, nombre: "DETENER", activo: 1 }],
     2: [{ codigo: 2, nombre: "RETROCEDER", activo: 1 }]
   };
+  if (original) {
+    commands[1] = [
+      "AVANZAR", "RETROCEDER", "GIRAR_IZQUIERDA", "GIRAR_DERECHA", "SUBIR_BRAZO",
+      "BAJAR_BRAZO", "ABRIR_PALA", "CERRAR_PALA", "LUZ", "SONIDO", "DETENER"
+    ].map((nombre, index) => ({ codigo: index + 1, nombre, activo: 1 }));
+  }
   const tokens = { access_token: "token-local", refresh_token: "refresh-local", expires_in: 300 };
   const mock = window.mock = {
     calls: [], sockets: [], status: {}, admin: false, withoutAck: false,
@@ -58,6 +66,9 @@ function installFixtures() {
     if (path === "/api/v1/auth/me") return json(mock.admin ? { ...user, roles: ["ADMIN_EMPRESA"] } : user);
     if (path === "/api/v1/auth/logout") return json({ mensaje: "Sesión cerrada" });
     if (path === "/api/v1/vehiculos") return json(list.filter(row => !mock.deny.includes(row.id_vehiculo)));
+    if (path === "/api/v1/admin/empresas") return json([{ id_empresa: 8, nombre: "Empresa de prueba" }]);
+    if (path === "/api/v1/admin/dashboard") return json({ usuarios: 1, clientes: 0, unidades: 2, asignaciones: 0 });
+    if (path === "/api/v1/admin/unidades" || path === "/api/v1/admin/asignaciones") return json([]);
     if (path.startsWith("/api/v1/historial/vehiculos/") && mock.historyScoped) {
       const id = Number(path.split("/").at(-1));
       return new Response(JSON.stringify([{
@@ -119,7 +130,13 @@ function installFixtures() {
       ]);
     }
 
-    if (path === "/api/v1/demos/90/ejecutar") return json({ status: "en_proceso", mensaje: "Solicitud aceptada" });
+    if (path === "/api/v1/demos/90/ejecutar") {
+      return json({ status: "en_proceso", vehiculo_id: 1, execution_id: "secuencia-local" });
+    }
+    if (path === "/api/v1/demos/vehiculo/1/renovar/secuencia-local") return json({ status: "ok" });
+    if (path === "/api/v1/demos/vehiculo/1/cancelar/secuencia-local") {
+      return json({ status: "cancelacion_solicitada", execution_id: "secuencia-local" });
+    }
     if (path === "/api/v1/demos/vehiculo/1/cancelar") return json({ status: "cancelada", mensaje: "Solicitud aceptada" });
     return json({ detail: "Ruta inesperada en las pruebas" }, 404);
   };
@@ -427,7 +444,7 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
 
 
     assert.equal(
-      await js("document.querySelectorAll('[data-command]').length"),
+      await js("document.querySelectorAll('.main-grid [data-command]').length"),
       11
     );
 
@@ -530,16 +547,16 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     assert.equal(await js("document.querySelector('#api-indicator b').textContent"), "Disponible");
 
     await navigate("#/administracion");
-    await wait("document.querySelector('#admin-content').textContent.includes('Unidades activas visibles')");
+    await wait("document.querySelector('#admin-content').textContent.includes('Inventario comercial')");
     await page.capture("escritorio-administracion");
     await page.viewport(390, 880, true);
     await wait("!document.querySelector('#admin-sidebar').open");
     await js("document.querySelector('#admin-sidebar summary').click()");
-    assert.equal(await js("document.querySelectorAll('#admin-navigation a').length"), 12);
+    assert.equal(await js("document.querySelectorAll('#admin-navigation a').length"), 13);
     await page.capture("movil-sidebar");
     await js("document.querySelector('a[href=\"#/administracion/asignaciones\"]').click()");
     await wait("document.querySelector('#admin-section-title').textContent === 'Asignaciones'");
-    assert.match(await js("document.querySelector('#admin-content').textContent"), /Pendiente de integración autorizada/);
+    await wait("document.querySelector('#admin-content').textContent.includes('No hay registros disponibles')");
     assert.ok(await js("document.documentElement.scrollWidth <= innerWidth"));
     await page.capture("movil-administracion");
 
@@ -786,12 +803,15 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     assert.equal(await js(motion + ".at(-1)"), 11);
     await js("mock.failStop = false; document.querySelector('#stop-button').click()");
-    await wait("document.querySelector('#joystick').getAttribute('aria-disabled') === 'false'");
+    await wait("document.querySelector('#joystick-status').textContent.includes('Detención confirmada')");
     assert.deepEqual((await js(motion)).slice(-3), [1, 11, 11]);
+    assert.equal(await js("document.querySelector('#joystick').getAttribute('aria-disabled')"), "true");
+    await armControl(page);
     await page.capture("movil-joystick");
   });
 
   await t.test("Flechas del teclado, pérdida de foco y navegación inactiva", async () => {
+    await armControl(page);
     const motion = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
     const before = await js(motion + ".length");
     await js("document.querySelector('#joystick').focus()");
@@ -809,6 +829,74 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await navigate("#/control");
     assert.deepEqual((await js(motion)).slice(-2), [1, 11]);
     assert.equal(await js(motion + ".at(-1)"), 11);
+  });
+
+  await t.test("Sensores REAL comparten REST y el gemelo solo aplica ACK de WSS", async () => {
+    await send("Page.navigate", { url: url + "?original=1#/control" });
+    await page.viewport(1365, 1000);
+    await wait(visible + " && !document.querySelector('#control-vehicle').disabled");
+    await choose(2);
+    await wait(openSockets + " === 1");
+    await changeMode(page, "REAL");
+    assert.equal(await js("document.querySelector('#modality-vision').disabled"), true);
+    await choose(1);
+    await wait("!document.querySelector('#modality-sensors').disabled");
+    await js("document.querySelector('#modality-sensors').click()");
+    assert.equal(await js("document.querySelector('#auxiliary-stop').hidden"), false);
+    await js(`(() => {
+      window.twinRemote = [];
+      document.addEventListener("twin:remote", event => window.twinRemote.push(event.detail.command));
+      window.pitch = 0;
+      window.sensorSamples = setInterval(() => {
+        window.dispatchEvent(new DeviceOrientationEvent("deviceorientation", {alpha: 0, beta: window.pitch, gamma: 0}));
+        window.dispatchEvent(new DeviceMotionEvent("devicemotion", {acceleration: {x: 0, y: 0, z: 0}}));
+      }, 25);
+      document.querySelector("#sensor-start").click();
+    })()`);
+    await wait("!document.querySelector('#sensor-calibrate').disabled");
+    await delay(400);
+    await js("document.querySelector('#sensor-calibrate').click()");
+    await wait("!document.querySelector('#sensor-hold').disabled");
+    await delay(300);
+    const hold = `document.querySelector("#sensor-hold").dispatchEvent(new KeyboardEvent("keydown", {key: " "}))`;
+    await js(hold);
+    assert.equal(await js("document.querySelector('#sensor-hold').getAttribute('aria-pressed')"), "false");
+    assert.equal(await js(movements), 0);
+    await armControl(page);
+    await js(hold);
+    await wait("document.querySelector('#sensor-hold').getAttribute('aria-pressed') === 'true'");
+    await js("window.pitch = 30");
+    const codes = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
+    await wait(codes + ".includes(1)");
+    assert.deepEqual(await js("window.twinRemote"), []);
+    await js(`mock.emit({tipo_evento: "movimiento_individual", vehiculo_id: 1,
+      estado: "ejecutado", codigo: 1, comando: "AVANZAR", id_orden: "sensor-wss",
+      timestamp: new Date().toISOString()})`);
+    assert.deepEqual(await js("window.twinRemote"), ["AVANZAR"]);
+    await wait(codes + ".length === 3");
+    await delay(230);
+    assert.deepEqual(await js(codes), [11, 1, 11]);
+    await js("clearInterval(window.sensorSamples)");
+    await wait("document.querySelector('#sensor-hold').getAttribute('aria-pressed') === 'false'");
+    await js(`mock.emit({tipo_evento: "dispositivo_desconectado", vehiculo_id: 1, conectado: false})`);
+    await wait("document.querySelector('#modality-sensors').disabled");
+    assert.equal(await js("document.querySelector('.twin-arm-panel button').textContent"), "ARMAR CONTROL REAL");
+  });
+
+  await t.test("La secuencia REAL conserva la autorización temporal y la cancelación por ID", async () => {
+    await js(`mock.emit({tipo_evento: "dispositivo_conectado", vehiculo_id: 1, conectado: true})`);
+    await armControl(page);
+    await js(`document.querySelector("#run-demo").click()`);
+    await wait("mock.calls.some(call => call.path.endsWith('/renovar/secuencia-local'))");
+    await js(`mock.emit({tipo_evento: "demo_movimiento", vehiculo_id: 1, demo_id: 90,
+      execution_id: "secuencia-local", estado: "ejecutado", codigo: 4, id_orden: "paso-wss",
+      timestamp: new Date().toISOString()})`);
+    assert.equal(await js("window.twinRemote.at(-1)"), "GIRAR_DERECHA");
+    await js(`document.querySelector("#cancel-demo").click()`);
+    await wait("mock.calls.some(call => call.path.endsWith('/cancelar/secuencia-local'))");
+    await js(`mock.emit({tipo_evento: "demo_cancelada", vehiculo_id: 1, demo_id: 90,
+      execution_id: "secuencia-local", parada_confirmada: true})`);
+    await wait("document.querySelector('#cancel-demo').disabled");
   });
 
   console.log("Capturas con servicios de prueba: " + folder);

@@ -6,6 +6,7 @@ let connected = false;
 let presence = null;
 let apiReady = false;
 let lastTimestamp = 0;
+let lastStopTimestamp = 0;
 
 const seen = new Set();
 
@@ -89,6 +90,7 @@ export function setTwinMode(next) {
     authorizedExecution = null;
     mode = next;
     lastTimestamp = Date.now();
+    lastStopTimestamp = 0;
 
     emit("twin:mode", { mode });
 }
@@ -106,6 +108,7 @@ export function setTwinConnection(id, status) {
         authorizedExecution = null;
         presence = null;
         lastTimestamp = Date.now();
+        lastStopTimestamp = 0;
         notifyLink();
     }
 }
@@ -127,6 +130,7 @@ export function receiveTwinEvent(event) {
     if (Number(event?.vehiculo_id) !== vehicleId) return false;
 
     const type = event.tipo_evento;
+    if (typeof type !== "string") return false;
 
     if (type === "conexion_inicial") {
         if (Number(event.estado?.id_vehiculo) === vehicleId) {
@@ -218,7 +222,7 @@ export function receiveTwinEvent(event) {
     if (code !== 11) {
         if (!apiReady || presence !== true) return false;
 
-        if (timestamp < lastTimestamp ||
+        if (timestamp <= lastStopTimestamp || timestamp < lastTimestamp ||
             age > 5000 ||
             age < -2000) return false;
     }
@@ -232,6 +236,7 @@ export function receiveTwinEvent(event) {
     lastTimestamp = Math.max(lastTimestamp, timestamp);
 
     if (code === 11) {
+        lastStopTimestamp = Math.max(lastStopTimestamp, timestamp);
         emit("twin:stop");
     }
 

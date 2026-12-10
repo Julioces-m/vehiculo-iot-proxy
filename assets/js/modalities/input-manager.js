@@ -2,8 +2,7 @@
  * Practica 5.4 - Gestor de entradas multimodales.
  *
  * Una sola modalidad auxiliar puede tener el control.
- * Las modalidades auxiliares funcionan inicialmente en DEMO.
- * No contiene clientes REST, WebSocket ni credenciales.
+ * El transporte REAL se inyecta desde el controlador de la unidad.
  */
 
 export const MODALITIES = Object.freeze([
@@ -22,6 +21,7 @@ const STOP = 11;
 export function createInputManager({
   getMode,
   dispatch,
+  real,
   canAcquire = () => true,
   onChange = () => {},
   now = () => performance.now(),
@@ -32,6 +32,9 @@ export function createInputManager({
   let activeCode = null;
   let lastInput = null;
   let timer = null;
+  let mode;
+  let completion;
+  let requiresNeutral = false;
 
   function snapshot() {
     return {
@@ -54,6 +57,7 @@ export function createInputManager({
   function release(reason = "Liberacion de modalidad") {
     const previous = owner;
     const wasActive = activeCode !== null;
+    const previousMode = mode;
 
     generation++;
     clearTimer();
@@ -61,9 +65,14 @@ export function createInputManager({
     owner = "manual";
     activeCode = null;
     lastInput = null;
+    mode = undefined;
+    completion = undefined;
+    requiresNeutral = false;
 
     try {
-      if (getMode() === "DEMO" &&
+      if (previousMode === "REAL" && wasActive) {
+        real.stop();
+      } else if (getMode() === "DEMO" &&
           (previous !== "manual" || wasActive)) {
         dispatch(STOP);
       }
@@ -78,15 +87,18 @@ export function createInputManager({
     if (!MODALITIES.includes(source)) return null;
     if (source === "manual") return null;
     if (owner !== "manual") return null;
-    if (getMode() !== "DEMO") return null;
+    const nextMode = getMode();
+    if (nextMode !== "DEMO" && !(nextMode === "REAL" && real?.ready())) return null;
     if (!canAcquire(source)) return null;
 
-    if (dispatch(STOP) !== true) return null;
+    if (nextMode === "DEMO" && dispatch(STOP) !== true) return null;
 
     owner = source;
+    mode = nextMode;
     generation++;
     activeCode = null;
     lastInput = null;
+    if (mode === "REAL") heartbeat(source, generation);
 
     notify();
 
@@ -112,11 +124,14 @@ export function createInputManager({
 
   function heartbeat(source, token) {
     if (
-      getMode() !== "DEMO" ||
       owner === "manual" ||
       source !== owner ||
       token !== generation
     ) return false;
+    if (getMode() !== mode || (mode === "REAL" && !real.ready())) {
+      release("Autorizacion perdida");
+      return false;
+    }
 
     lastInput = now();
 
@@ -128,40 +143,55 @@ export function createInputManager({
 
   // TWIN_INPUT_PAUSE_V2
 
-  function pause(source, token) {
-    if (
-      getMode() !== "DEMO" ||
-      owner === "manual" ||
-      source !== owner ||
-      token !== generation
-    ) return false;
+  function pause(source, token, { neutral = true } = {}) {
+    if (!heartbeat(source, token)) return false;
 
+    if (mode === "REAL") {
+      requiresNeutral = !neutral && (requiresNeutral || activeCode !== null);
+    }
     if (activeCode !== null) {
-      if (dispatch(STOP) !== true) {
+      if (mode === "REAL") {
+        real.stop();
+      } else if (dispatch(STOP) !== true) {
         release("Parada virtual rechazada");
         return false;
       }
 
       activeCode = null;
+      completion = undefined;
       notify();
     }
 
-    return heartbeat(source, token);
+    return true;
   }
 
-  function submit(source, token, code) {
-    if (getMode() !== "DEMO") {
-      release("Modo no autorizado");
-      return false;
-    }
-
-    if (owner === "manual") return false;
-    if (source !== owner || token !== generation) return false;
+  function submit(source, token, code, duration) {
     if (!VALID_CODES.has(code)) return false;
+    if (!heartbeat(source, token)) return false;
 
     if (code === STOP) {
       release("DETENER solicitado");
       return true;
+    }
+
+    if (mode === "REAL") {
+      if (!real.permits(code)) {
+        release("Orden no autorizada");
+        return false;
+      }
+      if (requiresNeutral) return true;
+      if (activeCode === code) return true;
+      // Una entrada sostenida consume un pulso. Los cambios directos solo
+      // detienen. Se necesita volver a neutro para solicitar otro pulso.
+      if (activeCode !== null) {
+        requiresNeutral = true;
+        real.stop();
+      } else {
+        completion = real.start(code, duration);
+      }
+      activeCode = code;
+      notify();
+      return source !== "voice" || Boolean(completion);
     }
 
     if (activeCode !== null && activeCode !== code) {
@@ -193,6 +223,10 @@ export function createInputManager({
     pause,
     submit,
     release,
+    isReal: () => getMode() === "REAL",
+    permits: code => getMode() === "DEMO" || Boolean(real?.permits(code)),
+    completion: (source, token) => source === owner && token === generation ? completion : undefined,
+    stopReal: () => real?.emergencyStop() ?? false,
     snapshot,
     isBusy: () => owner !== "manual"
   };

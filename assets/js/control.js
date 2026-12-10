@@ -57,6 +57,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
   let armAttempt = 0;
   let pulseTimer;
   let motionGeneration = 0;
+  let auxiliaryPulse;
+  let cancelArmingDialog;
+  let verifiedStop;
 
   const armPanel = document.createElement("div");
   armPanel.className = "twin-arm-panel";
@@ -68,34 +71,25 @@ export function createControl(api, { confirmMovement, onDenied }) {
   armButton.className = "btn btn-warning";
 
   armPanel.append(armStatus, armButton);
-  joystickElement.before(armPanel);
+  get("modalities-panel").querySelector("nav").after(armPanel);
 
   function realReady() {
     const link = getTwinLink();
-    // DIAGNOSTICO_REAL_54
-    console.table({
-        modo: getTwinMode(),
-        apiDisponible: link.apiReady,
-        wssAutenticado: link.connected,
-        dispositivoConectado: link.presence,
-        vehiculoWSS: link.vehicleId,
-        vehiculoSeleccionado: current?.vehicle?.id_vehiculo,
-        contextoDisponible: Boolean(current),
-        detalleDisponible: Boolean(current?.detail),
-        controladorDisponible: Boolean(motion),
-        permisoSTOP: permits(STOP),
-        permisoDireccion: DIRECTIONS.some(permits)
-    });
-
-
     return Boolean(
       current &&
       current.detail &&
+      !current.signal?.aborted &&
+      navigator.onLine &&
+      !document.hidden &&
+      document.hasFocus() &&
+      !get("dashboard").hidden &&
+      !document.querySelector('[data-view="control"]').hidden &&
       motion &&
       link.apiReady &&
       link.connected &&
       link.presence === true &&
       link.vehicleId === current.vehicle.id_vehiculo &&
+      allowed("vehiculos.monitorear") &&
       permits(STOP) &&
       DIRECTIONS.some(permits)
     );
@@ -113,7 +107,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       : "ARMAR CONTROL REAL";
 
     armButton.disabled =
-      !armed && !armPending && !realReady();
+      !armed && !armPending && !canArmReal();
 
     armButton.className = armed
       ? "btn btn-danger"
@@ -123,46 +117,47 @@ export function createControl(api, { confirmMovement, onDenied }) {
       ? "REAL ARMADO - Movimientos autorizados"
       : armPending
       ? "Verificando parada del dispositivo..."
-      : realReady()
+      : canArmReal()
       ? "REAL DESARMADO - Listo para verificar STOP"
       : "REAL BLOQUEADO - Comprueba API, WSS y dispositivo";
   }
 
-  function disarm(reason = "Control REAL desarmado") {
+  function canArmReal() {
+    return realReady() && !auxiliaryPulse && !sequenceBusy() && !motion.snapshot().stopping &&
+      (selectedModality === "manual" || auxiliaryAvailable());
+  }
 
-    console.warn("[DESARME54]", {
-        motivo: reason,
-        conexion: getTwinLink(),
-        armado: armed,
-        pendiente: armPending,
-        joystick: motion?.snapshot(),
-        hora: new Date().toISOString()
-    });
+  function disarm(reason = "Control REAL desarmado", { closeAuxiliary = true, forceStop = false } = {}) {
     const wasLive = armed || armPending;
-
-    if (realSequence.isRunning()) {
-      realSequence.cancel(reason);
-    }
 
     armed = false;
     armPending = false;
     armAttempt++;
+    cancelArmingDialog?.();
 
     clearTimeout(pulseTimer);
 
-    if (wasLive && !isDemo()) {
-      joystick.stop();
-
-      if (current && motion && permits(STOP)) {
-        motion.emergencyStop(order);
+    let stopping;
+    if (!isDemo()) {
+      if (realSequence.isRunning()) {
+        realSequence.cancel(reason);
+        clearTwinExecution();
       }
 
-      document.dispatchEvent(new CustomEvent("twin:stop"));
+      if (auxiliaryPulse) {
+        stopping = stopAuxiliaryPulse();
+      } else if ((wasLive || forceStop) && current && motion && (permits(STOP) || verifiedStop)) {
+        const controller = motion;
+        stopping = controller.emergencyStop(order).then(() => !controller.snapshot().latched);
+      }
 
+      joystick.stop();
+      if (closeAuxiliary) releaseAuxiliary(reason);
       tell("command-feedback", reason);
     }
 
     renderControls();
+    return stopping ?? false;
   }
 
   
@@ -218,6 +213,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       const accept = dialog.querySelector("[data-accept]");
 
       function finish(value) {
+        cancelArmingDialog = undefined;
         dialog.remove();
         resolve(value);
       }
@@ -240,24 +236,26 @@ export function createControl(api, { confirmMovement, onDenied }) {
         finish(false);
       });
 
+      cancelArmingDialog = () => finish(false);
       dialog.showModal();
     });
   }
 
   async function armReal() {
-    if (isDemo() || !realReady() || armed || armPending) return;
-
-    const accepted = await confirmRealSafety();
-
-    if (!accepted || !realReady() || isDemo()) return;
+    if (isDemo() || !canArmReal() || armed || armPending) return;
 
     const attempt = ++armAttempt;
     const context = current;
+    const source = selectedModality;
 
     armPending = true;
     renderControls();
 
     try {
+      const accepted = await confirmRealSafety();
+      if (!accepted || !canArmReal() || isDemo() || attempt !== armAttempt ||
+          current !== context || selectedModality !== source) return;
+
       await motion.emergencyStop(order);
 
       if (attempt !== armAttempt ||
@@ -338,6 +336,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       realSequenceAllowed() &&
       !isDemo() &&
       armed &&
+      selectedModality === "manual" &&
       current === context &&
       !context?.signal?.aborted &&
       !document.hidden &&
@@ -400,13 +399,21 @@ export function createControl(api, { confirmMovement, onDenied }) {
     getMode: getTwinMode,
 
     dispatch: sendLocalCommand,
+    real: {
+      ready: () => armed && auxiliaryAvailable(),
+      permits: auxiliaryPermits,
+      start: startAuxiliaryPulse,
+      stop: stopAuxiliaryPulse,
+      emergencyStop: () => disarm("DETENER solicitado. REAL desarmado.", {
+        closeAuxiliary: false, forceStop: true
+      })
+    },
 
     canAcquire: source => {
       if (selectedModality !== source) return false;
       const state = motion?.snapshot();
 
       return Boolean(
-        isDemo() &&
         motion &&
         !document.hidden &&
         !document.querySelector('[data-view="control"]').hidden &&
@@ -430,6 +437,60 @@ export function createControl(api, { confirmMovement, onDenied }) {
       );
     }
   });
+
+  function auxiliaryPermits(code) {
+    return commandCatalog().some(row =>
+      Number(row.codigo) === code && row.nombre === LOCAL_COMMANDS[code]);
+  }
+
+  function auxiliaryAvailable() {
+    return isDemo() || (
+      Number(current?.vehicle?.id_vehiculo) === 1 &&
+      company() === null &&
+      realReady() &&
+      auxiliaryPermits(STOP) &&
+      DIRECTIONS.some(auxiliaryPermits)
+    );
+  }
+
+  function startAuxiliaryPulse(code, duration = 500) {
+    const state = motion?.snapshot();
+    if (!Number.isInteger(duration) || duration < 500 || duration > 1000 ||
+        !armed || !auxiliaryAvailable() || !auxiliaryPermits(code) || auxiliaryPulse ||
+        order || sequenceBusy() || !state || state.latched || state.stopping ||
+        state.active || state.moving) return null;
+
+    const pulse = { controller: motion };
+    const completion = new Promise(resolve => { pulse.finish = resolve; });
+    auxiliaryPulse = pulse;
+    const acknowledgement = sendCommand(current, code, true);
+    pulse.order = order;
+    pulse.timer = setTimeout(stopAuxiliaryPulse, duration);
+    acknowledgement.then(result => {
+      if (!result.confirmed && auxiliaryPulse === pulse) stopAuxiliaryPulse();
+    });
+    return completion;
+  }
+
+  function stopAuxiliaryPulse() {
+    const pulse = auxiliaryPulse;
+    if (!pulse) return false;
+    if (pulse.stopping) return pulse.stopping;
+    clearTimeout(pulse.timer);
+    pulse.stopping = pulse.controller.emergencyStop(pulse.order).then(async () => {
+      const acknowledged = await pulse.order?.promise;
+      const stopped = !pulse.controller.snapshot().latched;
+      if (auxiliaryPulse === pulse) auxiliaryPulse = null;
+      if (motion === pulse.controller && (!acknowledged?.confirmed || !stopped) && armed) {
+        armed = false;
+        releaseAuxiliary("Movimiento o detención sin confirmar. Rearmado requerido.");
+      }
+      pulse.finish(Boolean(acknowledged?.confirmed && stopped));
+      renderControls();
+      return stopped;
+    });
+    return pulse.stopping;
+  }
 
   function releaseAuxiliary(reason) {
     if (inputManager.isBusy()) {
@@ -573,7 +634,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
         || (!isDemo() && code !== STOP && (!armed || !realReady()))
         || (code === STOP
         ? Boolean(state?.stopping || order?.code === STOP)
-        : Boolean(order || joystickBusy || sequenceBusy() || inputManager.isBusy() || selectedModality !== "manual"));
+        : Boolean(order || joystickBusy || auxiliaryPulse || sequenceBusy() || inputManager.isBusy() || selectedModality !== "manual"));
     }
     picker.disabled =
       demoCatalog().length === 0 || sequenceBusy();
@@ -607,10 +668,8 @@ export function createControl(api, { confirmMovement, onDenied }) {
     const contextChanged = force || next !== current;
 
     if (contextChanged) {
-      releaseAuxiliary("Cambio de contexto");
-    }
-
-    if (contextChanged) {
+      if (armed || armPending) disarm("Cambio de contexto. Control desarmado.");
+      else releaseAuxiliary("Cambio de contexto");
       cancelLocalDemo();
 
       if (realSequence.isRunning()) {
@@ -618,9 +677,6 @@ export function createControl(api, { confirmMovement, onDenied }) {
       }
     }
 
-    if (contextChanged && (armed || armPending)) {
-      disarm("Cambio de contexto. Control desarmado.");
-    }
     if (contextChanged) {
       joystick.stop();
       order = null;
@@ -633,6 +689,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     }
     current = next;
     if (contextChanged) {
+      verifiedStop = undefined;
       const generation = ++motionGeneration;
       motion = (isDemo() || next) ? createJoystickMotion({
         initiallyLatched: isDemo() ? false : rememberLatch(next),
@@ -640,8 +697,8 @@ export function createControl(api, { confirmMovement, onDenied }) {
         send: code => generation === motionGeneration
           ? sendCommand(next, code)
           : Promise.resolve({ rejected: true }),
-        permits: code => generation === motionGeneration
-          && next === current && permits(code),
+        permits: code => generation === motionGeneration && next === current && permits(code) &&
+          (isDemo() || code === STOP || (armed && realReady())),
         changed(state, status) {
           if (next !== current || generation !== motionGeneration) return;
           tell("joystick-status", status);
@@ -649,6 +706,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
           renderControls();
         }
       }) : null;
+    }
+    if (!isDemo() && permits(STOP)) {
+      verifiedStop = commandCatalog().find(row => Number(row.codigo) === STOP);
+    }
+    if (!isDemo() && (armed || armPending) &&
+        (!realReady() || (selectedModality !== "manual" && !auxiliaryAvailable()) ||
+         (inputManager.snapshot().activeCode !== null && !auxiliaryPermits(inputManager.snapshot().activeCode)))) {
+      disarm("Autorización perdida. Rearmado manual requerido.");
     }
     if (!motion) tell("joystick-status", "Selecciona una unidad autorizada.");
     else if (!permits(STOP) || !DIRECTIONS.some(permits)) {
@@ -665,10 +730,12 @@ export function createControl(api, { confirmMovement, onDenied }) {
       button.title = row?.nombre ?? (button.dataset.command === "11" ? "DETENER no disponible en el catálogo autorizado" : "");
     }
     renderDemos();
+    document.dispatchEvent(new Event("modality:availability"));
   }
 
-  function sendCommand(context, code) {
-    if (code !== STOP && (sequenceBusy() || inputManager.isBusy() || selectedModality !== "manual")) {
+  function sendCommand(context, code, auxiliary = false) {
+    if (code !== STOP && (sequenceBusy() ||
+        (!auxiliary && (inputManager.isBusy() || selectedModality !== "manual")))) {
       return Promise.resolve({ rejected: true });
     }
 
@@ -696,7 +763,8 @@ export function createControl(api, { confirmMovement, onDenied }) {
       return Promise.resolve({ rejected: true });
     }
 
-    const command = commandCatalog().find(row => Number(row.codigo) === code);
+    const command = commandCatalog().find(row => Number(row.codigo) === code)
+      ?? (code === STOP ? verifiedStop : undefined);
     if (!context || context !== current || !command) return Promise.resolve({ rejected: true });
     const action = { code, result: null };
     order = action;
@@ -710,7 +778,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
     clearTimeout(pulseTimer);
 
-    if (code !== STOP) {
+    if (code !== STOP && !auxiliary) {
       pulseTimer = setTimeout(() => {
         if (current === context && !isDemo()) {
           motion?.emergencyStop(order);
@@ -725,7 +793,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
         // DETENER conserva la unidad original si la interacción termina justo
         // al cambiar de selección o al abandonar la página.
         const response = await api.move(context.vehicle.id_vehiculo, code, context.vehicle.id_empresa,
-          code === STOP ? { keepalive: true } : { signal: context.signal });
+          code === STOP ? { keepalive: true } : {
+            signal: context.signal,
+            canSend: () => order === action && context === current && !isDemo() && armed &&
+              realReady() && (auxiliary ? auxiliaryAvailable() && auxiliaryPermits(code) : permits(code))
+          });
         const event = response?.data;
         const confirmed = response?.status === "ok" && event?.estado === "ejecutado"
           && event.tipo_evento === "movimiento_individual" && Number(event.codigo) === code
@@ -751,7 +823,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       } catch (error) {
         action.result = {
           interrupted: error.detail?.estado === "interrumpido",
-          rejected: [400, 401, 403, 404, 422].includes(error.status)
+          rejected: [400, 401, 403, 404, 422].includes(error.status) || error.detail?.estado === "envio_cancelado"
         };
         if (current === context && !context.signal.aborted) {
           if (order === action) {
@@ -771,21 +843,18 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function handleButton(button) {
-    if (Number(button.dataset.command) === STOP) {
+    const code = Number(button.dataset.command);
+    if (code === STOP && !isDemo()) {
+      if (!button.disabled) disarm("DETENER solicitado. REAL desarmado.", { forceStop: true });
+      return;
+    }
+    if (code === STOP) {
       releaseAuxiliary("DETENER manual");
+      cancelLocalDemo();
     } else if (selectedModality !== "manual" || inputManager.isBusy()) {
       return;
     }
-    if (Number(button.dataset.command) === STOP) {
-      cancelLocalDemo();
-
-      if (realSequence.isRunning()) {
-        realSequence.cancel("DETENER solicitado");
-        clearTwinExecution();
-      }
-    }
     if (button.disabled) return;
-    const code = Number(button.dataset.command);
     if (code === STOP) {
       motion?.emergencyStop(order);
       joystick.stop();
@@ -855,12 +924,20 @@ export function createControl(api, { confirmMovement, onDenied }) {
     else armReal();
   });
 
-  document.addEventListener("twin:link", () => {
-    if ((armed || armPending) && !realReady()) {
+  function refreshAvailability() {
+    if (!isDemo() && (armed || armPending) &&
+        (!realReady() || (selectedModality !== "manual" && !auxiliaryAvailable()))) {
       disarm("Conexion perdida. Rearmado manual requerido.");
     } else {
       renderControls();
     }
+    document.dispatchEvent(new Event("modality:availability"));
+  }
+  document.addEventListener("twin:link", refreshAvailability);
+  window.addEventListener("focus", refreshAvailability);
+
+  window.addEventListener("offline", () => {
+    if (!isDemo()) interruptAll();
   });
 
   document.addEventListener("twin:before-mode", event => {
@@ -871,7 +948,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       return;
     }
     if (!isDemo() &&
-        (armed || armPending || order || motion?.snapshot().stopping)) {
+        (armed || armPending || order || auxiliaryPulse || motion?.snapshot().stopping)) {
       event.preventDefault();
 
       disarm("Deteniendo REAL. Espera confirmacion y vuelve a seleccionar DEMO.");
@@ -892,12 +969,13 @@ export function createControl(api, { confirmMovement, onDenied }) {
   });
 
   function interruptAll() {
-    releaseAuxiliary("Interaccion interrumpida");
     cancelLocalDemo();
-    joystick.stop();
 
     if (!isDemo()) {
       disarm("Interaccion interrumpida. REAL desarmado.");
+    } else {
+      releaseAuxiliary("Interaccion interrumpida");
+      joystick.stop();
     }
   }
 
@@ -912,6 +990,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
     setContext,
     onEvent,
     interrupt: interruptAll,
+    auxiliaryAvailable,
+    refreshAvailability,
+    changeModality() {
+      if (isDemo()) get("stop-button").click();
+      else if (armed || armPending) disarm("Cambio de modalidad. Rearmado manual requerido.", {
+        closeAuxiliary: false
+      });
+    },
     inputManager
   };
 }

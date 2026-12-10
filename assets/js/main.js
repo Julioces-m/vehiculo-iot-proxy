@@ -30,6 +30,8 @@ const control = createControl(api, { confirmMovement, onDenied });
 const modalities = bindModalityPanel(
   control.inputManager,
   {
+    auxiliaryAvailable: control.auxiliaryAvailable,
+    changeModality: control.changeModality,
     getVoiceContext: () => {
       if (
         !session ||
@@ -338,6 +340,7 @@ startNavigation((nextRoute, section) => {
   const enteredMonitoring = route !== nextRoute && nextRoute === "monitoreo";
   route = nextRoute;
   adminSection = section;
+  control.refreshAvailability();
   renderAdminView();
   if (enteredMonitoring) reconcile();
 });
