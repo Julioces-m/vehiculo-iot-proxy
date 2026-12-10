@@ -1,3 +1,6 @@
+import { bindSensorPanel } from "./sensors/sensor-panel.js";
+// TWIN_SENSOR_PANEL_V1
+
 import { getTwinMode } from "../twin-sync.js";
 
 export function bindModalityPanel(manager) {
@@ -6,11 +9,20 @@ export function bindModalityPanel(manager) {
   const manual = get("modality-manual");
   const vision = get("modality-vision");
   const panel = get("vision-panel");
+  const sensors = get("modality-sensors");
+  const sensorPanel = get("sensors-panel");
 
   let controller = null;
   let loading = false;
   let selected = "manual";
   let generation = 0;
+
+  const sensorController = bindSensorPanel({
+    manager,
+    isSelected: () =>
+      selected === "sensors" &&
+      getTwinMode() === "DEMO"
+  });
 
   function renderSelection() {
     const demo = getTwinMode() === "DEMO";
@@ -18,6 +30,20 @@ export function bindModalityPanel(manager) {
     // TWIN_EXCLUSIVE_PANEL_V2
 
     panel.hidden = selected !== "vision" || !demo;
+
+    sensorPanel.hidden =
+      selected !== "sensors" || !demo;
+
+    sensors.disabled = !demo;
+
+    sensors.className = selected === "sensors"
+      ? "btn btn-warning"
+      : "btn btn-outline-secondary";
+
+    sensors.setAttribute(
+      "aria-pressed",
+      String(selected === "sensors")
+    );
 
     const auxiliary = selected !== "manual" && demo;
 
@@ -105,15 +131,38 @@ export function bindModalityPanel(manager) {
     selected = "manual";
 
     controller?.close(reason);
+    sensorController.close(reason);
 
-    if (manager.snapshot().owner === "vision") {
+    if (manager.isBusy()) {
       manager.release(reason);
     }
 
     renderSelection();
   }
 
+  function selectSensors() {
+    if (getTwinMode() !== "DEMO") return;
+    if (selected === "sensors") return;
+
+    const stop = get("stop-button");
+
+    if (!stop || stop.disabled) return;
+
+    selectManual("Cambio a sensores");
+
+    stop.click();
+
+    selected = "sensors";
+
+    renderSelection();
+  }
+
   function selectVision() {
+    if (selected === "vision") return;
+
+    if (selected === "sensors") {
+      selectManual("Cambio a vision");
+    }
     if (getTwinMode() !== "DEMO") return;
 
     const stop = get("stop-button");
@@ -180,6 +229,7 @@ export function bindModalityPanel(manager) {
   manual.addEventListener("click", () => selectManual());
 
   vision.addEventListener("click", selectVision);
+  sensors.addEventListener("click", selectSensors);
 
   get("vision-start").addEventListener(
     "click",

@@ -132,7 +132,7 @@
 
             <button type="button"
                     class="btn btn-outline-secondary"
-                    disabled>
+                    id="modality-sensors">
               Sensores
             </button>
 
@@ -229,6 +229,163 @@
             </details>
 
           </section>
+
+          <section id="sensors-panel" hidden
+                   aria-labelledby="sensors-title">
+
+            <h3 id="sensors-title">
+              5.2 Sensores IoT
+            </h3>
+
+            <p class="microcopy">
+              Control mediante orientacion y aceleracion
+              del telefono. Simulacion DEMO.
+            </p>
+
+            <div class="sensor-layout">
+
+              <div class="sensor-visual">
+
+                <div class="sensor-phone"
+                     id="sensor-phone">
+
+                  <div class="sensor-screen">
+                    <div class="sensor-target">
+                      <span id="sensor-dot"></span>
+                    </div>
+                  </div>
+
+                </div>
+
+                <p id="sensor-gesture">
+                  Sin gesto
+                </p>
+
+              </div>
+
+              <div class="sensor-readings">
+
+                <div class="sensor-reading">
+                  <small>Alpha - Rotacion</small>
+                  <strong id="sensor-alpha">--</strong>
+                </div>
+
+                <div class="sensor-reading">
+                  <small>Beta - Inclinacion</small>
+                  <strong id="sensor-beta">--</strong>
+                </div>
+
+                <div class="sensor-reading">
+                  <small>Gamma - Lateral</small>
+                  <strong id="sensor-gamma">--</strong>
+                </div>
+
+                <div class="sensor-reading">
+                  <small>Aceleracion</small>
+                  <strong id="sensor-acceleration">--</strong>
+                </div>
+
+                <div class="sensor-reading">
+                  <small>Calibracion</small>
+                  <strong id="sensor-calibration">
+                    Pendiente
+                  </strong>
+                </div>
+
+                <div class="sensor-reading">
+                  <small>Comando interpretado</small>
+                  <strong id="sensor-command">
+                    DETENER
+                  </strong>
+                </div>
+
+              </div>
+            </div>
+
+            <p id="sensor-state" role="status">
+              Sensores desactivados
+            </p>
+
+            <div class="sensor-actions">
+
+              <button type="button"
+                      class="btn btn-outline-warning"
+                      id="sensor-start">
+                Activar sensores
+              </button>
+
+              <button type="button"
+                      class="btn btn-outline-secondary"
+                      id="sensor-calibrate" disabled>
+                Calibrar
+              </button>
+
+              <button type="button"
+                      class="btn btn-outline-secondary"
+                      id="sensor-close" disabled>
+                Desactivar sensores
+              </button>
+
+            </div>
+
+            <button type="button"
+                    class="btn btn-warning sensor-hold"
+                    id="sensor-hold"
+                    aria-pressed="false"
+                    disabled>
+              MANTENER PRESIONADO
+            </button>
+
+            <p class="microcopy text-center">
+              Suelta el boton para detener el movimiento.
+            </p>
+
+            <button type="button"
+                    class="btn btn-danger w-100"
+                    id="sensor-stop">
+              DETENER
+            </button>
+
+            <details class="sensor-guide">
+              <summary>Guia de movimientos</summary>
+
+              <div class="sensor-guide-grid">
+
+                <span>Inclinar adelante</span>
+                <strong>AVANZAR</strong>
+
+                <span>Inclinar atras</span>
+                <strong>RETROCEDER</strong>
+
+                <span>Inclinar izquierda</span>
+                <strong>GIRAR IZQUIERDA</strong>
+
+                <span>Inclinar derecha</span>
+                <strong>GIRAR DERECHA</strong>
+
+                <span>Diagonal izquierda</span>
+                <strong>SUBIR BRAZO</strong>
+
+                <span>Diagonal derecha</span>
+                <strong>BAJAR BRAZO</strong>
+
+                <span>Rotar izquierda</span>
+                <strong>ABRIR PALA</strong>
+
+                <span>Rotar derecha</span>
+                <strong>CERRAR PALA</strong>
+
+                <span>Sacudir lateralmente</span>
+                <strong>LUZ</strong>
+
+                <span>Sacudir verticalmente</span>
+                <strong>SONIDO</strong>
+
+              </div>
+            </details>
+
+          </section>
+
         </article>
         <div class="main-grid">
           <article class="panel control-panel">
