@@ -26,7 +26,51 @@ console.info("[API54]", {
 
 const control = createControl(api, { confirmMovement, onDenied });
 
-const modalities = bindModalityPanel(control.inputManager);
+// TWIN_VOICE_CONTEXT_V1
+const modalities = bindModalityPanel(
+  control.inputManager,
+  {
+    getVoiceContext: () => {
+      if (
+        !session ||
+        !selection?.detail ||
+        selection.signal.aborted ||
+        route !== "control"
+      ) return null;
+
+      const context = selection;
+
+      return {
+        identity: context,
+        vehicle: context.vehicle.id_vehiculo,
+        company: context.vehicle.id_empresa,
+
+        async getToken() {
+          if (
+            context !== selection ||
+            context.signal.aborted ||
+            !session
+          ) {
+            throw new Error("Contexto de sesion invalido");
+          }
+
+          const token =
+            await api.getWebSocketAccessToken();
+
+          if (
+            context !== selection ||
+            context.signal.aborted ||
+            !session
+          ) {
+            throw new Error("La sesion cambio");
+          }
+
+          return token;
+        }
+      };
+    }
+  }
+);
 let route;
 let adminSection;
 let session;
