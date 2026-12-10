@@ -1,4 +1,4 @@
-﻿import { isAdministrator } from "./state.js";
+import { isAdministrator } from "./state.js";
 
 const sections = {
     dashboard: "Dashboard",
@@ -158,6 +158,121 @@ function renderDashboard(target, data) {
     }
 
     target.append(grid);
+}
+
+
+function renderClientEditor(
+    target, api, companyId, options, reload, client = null
+) {
+    const form = element(
+        "form", undefined, "card card-body mb-3"
+    );
+
+    form.append(
+        element(
+            "h3",
+            client ? "Editar cliente" : "Nuevo cliente",
+            "h5 mb-3"
+        )
+    );
+
+    const fields = [
+        ["nombre", "Nombre", "text", true, 100],
+        ["apellidos", "Apellidos", "text", false, 100],
+        ["correo", "Correo electronico", "email", false, 150],
+        ["telefono", "Telefono", "tel", false, 30]
+    ];
+
+    for (const [key, label, type, required, max] of fields) {
+        const wrapper = element("label", undefined, "mb-3");
+
+        wrapper.append(
+            element("span", label, "form-label")
+        );
+
+        const input = element(
+            "input", undefined, "form-control"
+        );
+
+        input.name = key;
+        input.type = type;
+        input.required = required;
+        input.maxLength = max;
+        input.value = client?.[key] ?? "";
+
+        wrapper.append(input);
+        form.append(wrapper);
+    }
+
+    const message = element("p", "", "small");
+    message.setAttribute("role", "status");
+
+    const actions = element("div", undefined, "d-flex gap-2");
+
+    const save = element(
+        "button", "Guardar cliente", "btn btn-warning"
+    );
+
+    save.type = "submit";
+
+    const cancel = element(
+        "button", "Cancelar", "btn btn-outline-secondary"
+    );
+
+    cancel.type = "button";
+    cancel.onclick = () => form.remove();
+
+    actions.append(save, cancel);
+    form.append(message, actions);
+
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+
+        if (save.disabled || options.signal.aborted) return;
+
+        save.disabled = true;
+        cancel.disabled = true;
+        message.textContent = "Guardando...";
+
+        const data = Object.fromEntries(
+            new FormData(form)
+        );
+
+        for (const key of Object.keys(data)) {
+            data[key] = data[key].trim() || null;
+        }
+
+        try {
+            if (client) {
+                await api.adminUpdateClient(
+                    companyId,
+                    client.id_cliente,
+                    data,
+                    options
+                );
+            } else {
+                await api.adminCreateClient(
+                    companyId,
+                    data,
+                    options
+                );
+            }
+
+            if (!options.signal.aborted) reload();
+
+        } catch (error) {
+            if (options.signal.aborted) return;
+
+            message.className = "alert alert-danger";
+            message.textContent =
+                error.message || "No se pudo guardar.";
+        } finally {
+            save.disabled = false;
+            cancel.disabled = false;
+        }
+    });
+
+    target.replaceChildren(form);
 }
 
 export function createAdministration(api) {
@@ -371,11 +486,71 @@ export function createAdministration(api) {
 
                 if (!valid()) return;
 
+                if (key === "clientes") {
+                    const editor = element("div");
+                    const selectedCompany = companyId;
+                    const reload = () => render(user, key);
+
+                    const create = element(
+                        "button",
+                        "+ Nuevo cliente",
+                        "btn btn-warning mb-3"
+                    );
+
+                    create.type = "button";
+
+                    create.onclick = () => renderClientEditor(
+                        editor, api, selectedCompany,
+                        options, reload
+                    );
+
+                    target.append(create, editor);
+                }
+
                 renderTable(
                     target,
                     rows,
                     config.columns
                 );
+
+                if (key === "clientes") {
+                    const editor = target.firstElementChild.nextElementSibling;
+                    const selectedCompany = companyId;
+
+                    const table = target.querySelector("table");
+                    const header = table.tHead.rows[0];
+
+                    header.append(element("th", "Acciones"));
+
+                    rows.forEach((client, index) => {
+                        const cell = table.tBodies[0]
+                            .rows[index].insertCell();
+
+                        const edit = element(
+                            "button",
+                            "Editar",
+                            "btn btn-sm btn-outline-warning"
+                        );
+
+                        edit.type = "button";
+
+                        edit.onclick = () => renderClientEditor(
+                            editor,
+                            api,
+                            selectedCompany,
+                            options,
+                            () => render(user, key),
+                            client
+                        );
+
+                        cell.append(edit);
+                    });
+
+                    if (!rows.length) {
+                        table.tBodies[0].rows[0].cells[0].colSpan =
+                            config.columns.length + 1;
+                    }
+                }
 
             } else {
                 target.append(
