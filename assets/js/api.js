@@ -135,6 +135,15 @@ const getCurrentUser = () => request("/api/v1/auth/me");
 
 export const api = {
 
+  adminFinishAssignment: (companyId, assignmentId, options) =>
+    request(
+      `/api/v1/admin/asignaciones/${assignmentId}/finalizar`,
+      forCompany({
+        ...options, method: "POST"
+      }, companyId)
+    ),
+
+
   adminCatalog: (companyId, options) =>
     request("/api/v1/admin/catalogo",
       forCompany(options, companyId)),

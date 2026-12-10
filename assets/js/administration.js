@@ -1806,6 +1806,69 @@ export function createAdministration(api) {
                     config.columns
                 );
 
+                if (key === "asignaciones") {
+                    const table = target.querySelector("table");
+                    const selectedCompany = companyId;
+
+                    table.tHead.rows[0].append(
+                        element("th", "Acciones")
+                    );
+
+                    rows.forEach((assignment, index) => {
+                        const cell = table.tBodies[0]
+                            .rows[index].insertCell();
+
+                        if (assignment.estado !== "ACTIVA") {
+                            cell.textContent = "Finalizada";
+                            return;
+                        }
+
+                        const button = element(
+                            "button",
+                            "Finalizar",
+                            "btn btn-sm btn-outline-danger"
+                        );
+
+                        button.type = "button";
+
+                        button.onclick = async () => {
+                            if (button.disabled ||
+                                options.signal.aborted) return;
+
+                            if (!confirm(
+                                "Finalizar la asignacion y retirar los accesos?"
+                            )) return;
+
+                            button.disabled = true;
+
+                            try {
+                                await api.adminFinishAssignment(
+                                    selectedCompany,
+                                    assignment.id_asignacion,
+                                    options
+                                );
+
+                                if (!options.signal.aborted) {
+                                    render(user, key);
+                                }
+
+                            } catch (error) {
+                                if (!options.signal.aborted) {
+                                    alert(error.message);
+                                    button.disabled = false;
+                                }
+                            }
+                        };
+
+                        cell.append(button);
+                    });
+
+                    if (!rows.length) {
+                        table.tBodies[0].rows[0].cells[0].colSpan =
+                            config.columns.length + 1;
+                    }
+                }
+
                 if (key === "catalogo" || key === "invitados") {
                     renderGuestActions(
                         target, api, companyId,
