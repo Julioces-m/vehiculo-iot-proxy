@@ -16,7 +16,7 @@ export class VisionRenderer {
   }
 
   clear() {
-    this.ctx.clearRect(
+    this.ctx?.clearRect(
       0, 0,
       this.canvas.width,
       this.canvas.height
@@ -27,7 +27,7 @@ export class VisionRenderer {
     const width = video.videoWidth;
     const height = video.videoHeight;
 
-    if (!width || !height) return;
+    if (!width || !height || !this.ctx) return;
 
     if (this.canvas.width !== width)
       this.canvas.width = width;

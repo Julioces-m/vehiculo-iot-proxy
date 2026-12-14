@@ -1,7 +1,7 @@
-import { CONFIG } from "./config.js";
+import { CONFIG } from "./config.js?v=control-movil-v1";
 
 const FIRST_FRAME_MS = 4000;
-const FRAME_TIMEOUT_MS = 200;
+const FRAME_TIMEOUT_MS = 1200;
 const READY_EVENTS = ["loadedmetadata", "loadeddata", "canplay", "resize"];
 
 export class CameraController {
@@ -19,7 +19,8 @@ export class CameraController {
   }
 
   hasFrame() {
-    return this.video.readyState >= 2 && this.video.videoWidth > 0 && this.video.videoHeight > 0;
+    return !this.videoTrack?.muted && this.video.readyState >= 2 &&
+      this.video.videoWidth > 0 && this.video.videoHeight > 0;
   }
 
   waitForFrame(signal, afterMediaTime) {
@@ -55,6 +56,7 @@ export class CameraController {
       if (signal.aborted) return cancel();
       signal.addEventListener("abort", cancel, { once: true });
       for (const event of READY_EVENTS) video.addEventListener(event, check, { signal: listeners.signal });
+      this.videoTrack?.addEventListener("unmute", check, { signal: listeners.signal });
       video.addEventListener("error", () => finish(new Error("El navegador no pudo preparar el video.")),
         { signal: listeners.signal });
       frameId = this.requestFrame(observe);
@@ -68,7 +70,9 @@ export class CameraController {
     });
   }
 
-  async start(onFrame, onError, { prepare = async () => {}, onRecover = () => {}, onReady = () => {} } = {}) {
+  async start(onFrame, onError, {
+    prepare = async () => {}, onRecover = () => {}, onReady = () => {}, onResize = () => {}
+  } = {}) {
     if (this.session) return false;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("La cámara requiere HTTPS o localhost.");
 
@@ -82,15 +86,19 @@ export class CameraController {
     const resume = () => {
       signal.throwIfAborted();
       this.running = true;
-      this.startLoop(onFrame, stalled, signal);
+      this.startLoop(onFrame, stalled, signal, () => { canRecover = true; });
       onReady();
     };
-    let recovered = false;
+    let canRecover = true;
     const recover = async afterMediaTime => {
-      if (recovered) throw new Error("La cámara dejó de entregar fotogramas.");
-      recovered = true;
+      if (!canRecover) throw new Error("La cámara dejó de entregar fotogramas.");
+      canRecover = false;
       this.stopLoop();
       onRecover();
+      if (typeof requestAnimationFrame === "function") {
+        this.requestFrame = callback => requestAnimationFrame(callback);
+        this.cancelFrame = id => cancelAnimationFrame(id);
+      }
       await this.waitForFrame(signal, afterMediaTime);
     };
     const stalled = (error, mediaTime) => {
@@ -111,9 +119,18 @@ export class CameraController {
       if (!tracks.length || tracks.some(track => track.readyState === "ended")) {
         throw new Error("La cámara dejó de entregar video.");
       }
+      this.videoTrack = tracks[0];
       for (const track of tracks) {
         track.addEventListener("ended", () => fail(new Error("Se perdió el acceso a la cámara.")), { signal });
+        track.addEventListener("mute", () => {
+          if (this.running) stalled(null, this.video.currentTime);
+        }, { signal });
       }
+      this.video.addEventListener("resize", () => {
+        if (this.running) onResize();
+      }, { signal });
+      this.video.playsInline = true;
+      this.video.muted = true;
       this.video.srcObject = stream;
       try {
         await this.waitForFrame(signal);
@@ -132,10 +149,11 @@ export class CameraController {
     }
   }
 
-  startLoop(onFrame, stalled, signal) {
+  startLoop(onFrame, stalled, signal, stable) {
     let lastVideoTime = -1;
     let lastFrame = performance.now();
     let nextInference = 0;
+    let distinctFrames = 0;
     const watchdog = () => {
       if (signal.aborted || !this.running) return;
       const remaining = FRAME_TIMEOUT_MS - (performance.now() - lastFrame);
@@ -149,11 +167,12 @@ export class CameraController {
       if (this.hasFrame() && Number.isFinite(videoTime) && videoTime !== lastVideoTime) {
         lastVideoTime = videoTime;
         lastFrame = performance.now();
+        if (++distinctFrames === 90) stable();
         if (now >= nextInference) {
           try {
             onFrame(this.video, lastFrame);
             nextInference = now + Math.max(1000 / CONFIG.camera.targetFps,
-              Math.min(90, 2 * (performance.now() - lastFrame)));
+              Math.min(170, 2.2 * (performance.now() - lastFrame)));
           } catch (error) {
             this.stopLoop();
             stalled(error);
@@ -179,6 +198,7 @@ export class CameraController {
     this.stopLoop();
     const stream = this.stream;
     this.stream = null;
+    this.videoTrack = null;
     if (!stream) return;
     stream.getTracks().forEach(track => track.stop());
     if (this.video.srcObject === stream) {

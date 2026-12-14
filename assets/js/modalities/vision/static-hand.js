@@ -66,7 +66,7 @@ export function classifyStaticHand(points, aspect, previous = null) {
 }
 
 export function resolveHandGestures(detections) {
-  if (!detections.length) return { ...INVALID, hand: "Sin mano" };
+  if (!detections.length) return { ...INVALID, hand: "Sin mano", label: "Buscando mano" };
   const fist = detections.find(({ gesture }) => gesture.fist);
   const hand = HAND_NAMES[fist?.side] ?? detections.map(row => HAND_NAMES[row.side] ?? "incierta").join(" y ");
   if (fist) return { ...fist.gesture, hand, code: 11 };

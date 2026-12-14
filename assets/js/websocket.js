@@ -1,4 +1,5 @@
 import { CONFIG } from "./config.js";
+import { safeCloseReason } from "./control-diagnostics.js";
 
 export class VehicleSocket {
   constructor({ vehicleId, getAccessToken, onStatus, onMessage }) {
@@ -15,12 +16,15 @@ export class VehicleSocket {
     this.connectionAttempt = 0;
     this.authenticated = false;
     this.rejectedToken = null;
+    this.connecting = false;
+    this.renewalAttempted = false;
   }
 
   async connect() {
-    if (this.closedByUser || this.socket) return;
+    if (this.closedByUser || this.socket || this.connecting) return;
 
     clearTimeout(this.retryTimer);
+    this.connecting = true;
 
     const attempt = ++this.connectionAttempt;
 
@@ -32,7 +36,7 @@ export class VehicleSocket {
         throw new Error("No se configuró el proveedor del token.");
       }
 
-      const token = await this.getAccessToken();
+      const token = await this.getAccessToken(this.rejectedToken);
 
       if (this.closedByUser || attempt !== this.connectionAttempt) {
         return;
@@ -52,23 +56,26 @@ export class VehicleSocket {
 
       const ws = new WebSocket(url.href);
       this.socket = ws;
+      const current = () => attempt === this.connectionAttempt && this.socket === ws;
+      let failed = false;
       this.handshakeTimer = setTimeout(() => {
-        if (this.socket === ws && !this.authenticated) ws.close();
+        if (current() && !this.authenticated) ws.close(4000, "Tiempo de autenticación agotado");
       }, CONFIG.REQUEST_TIMEOUT_MS + 3000);
 
       ws.onopen = () => {
-        if (attempt !== this.connectionAttempt) return;
+        if (!current() || failed) return;
 
         this.onStatus("authenticating");
 
-        ws.send(JSON.stringify({
-          tipo_evento: "autenticacion_panel",
-          token
-        }));
+        try {
+          ws.send(JSON.stringify({ tipo_evento: "autenticacion_panel", token }));
+        } catch {
+          if (current()) ws.close(4000, "Error al enviar autenticación");
+        }
       };
 
       ws.onmessage = (event) => {
-        if (attempt !== this.connectionAttempt) return;
+        if (!current() || failed) return;
 
         let payload;
 
@@ -79,6 +86,7 @@ export class VehicleSocket {
         }
 
         if (payload?.tipo_evento === "autenticacion_exitosa") {
+          if (this.authenticated) return;
           if (
             payload.rol_conexion !== "panel" ||
             Number(payload.vehiculo_id) !== this.vehicleId
@@ -90,6 +98,7 @@ export class VehicleSocket {
 
           this.authenticated = true;
           this.rejectedToken = null;
+          this.renewalAttempted = false;
           clearTimeout(this.handshakeTimer);
           this.retry = 0;
           this.onStatus("connected");
@@ -101,15 +110,19 @@ export class VehicleSocket {
       };
 
       ws.onerror = () => {
-        if (attempt === this.connectionAttempt) {
+        if (current()) {
+          failed = true;
+          this.authenticated = false;
           this.onStatus("error");
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close(4000, "Error de transporte");
+          }
         }
       };
 
       ws.onclose = (event) => {
-        if (attempt !== this.connectionAttempt) return;
+        if (!current()) return;
 
-        const wasAuthenticated = this.authenticated;
         clearTimeout(this.handshakeTimer);
         this.authenticated = false;
         this.socket = null;
@@ -118,14 +131,18 @@ export class VehicleSocket {
 
         // 1008: el backend rechazó la autenticación o autorización.
         // No se reintenta indefinidamente con la misma sesión.
+        const details = { code: event.code, reason: safeCloseReason(event.reason) };
         if (event.code === 1008) {
           this.rejectedToken = token;
-          this.onStatus("unauthorized");
-          if (wasAuthenticated) this.connect();
+          this.onStatus("unauthorized", details);
+          if (!this.renewalAttempted) {
+            this.renewalAttempted = true;
+            this.scheduleReconnect();
+          }
           return;
         }
 
-        this.onStatus("disconnected");
+        this.onStatus("disconnected", details);
         this.scheduleReconnect();
       };
 
@@ -140,6 +157,8 @@ export class VehicleSocket {
       }
       this.onStatus("error");
       this.scheduleReconnect();
+    } finally {
+      if (attempt === this.connectionAttempt) this.connecting = false;
     }
   }
 
@@ -163,6 +182,7 @@ export class VehicleSocket {
 
   disconnect() {
     this.closedByUser = true;
+    this.connecting = false;
     this.connectionAttempt++;
 
     clearTimeout(this.retryTimer);

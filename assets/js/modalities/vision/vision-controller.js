@@ -1,9 +1,10 @@
-import { CameraController } from "./camera.js?v=vision-manos-v1";
-import { HandTracker } from "./hand-tracker.js";
+import { CameraController } from "./camera.js?v=control-movil-v1";
+import { HandTracker } from "./hand-tracker.js?v=control-movil-v1";
 import { distance3D, validateLandmarks } from "./hand-geometry.js";
 import { createGestureStability } from "./gesture-stability.js";
-import { VisionRenderer } from "./vision-renderer.js";
-import { classifyStaticHand, resolveHandGestures, smoothLandmarks } from "./static-hand.js?v=vision-manos-v1";
+import { VisionRenderer } from "./vision-renderer.js?v=control-movil-v1";
+import { classifyStaticHand, resolveHandGestures, smoothLandmarks } from "./static-hand.js?v=control-movil-v1";
+import { errorName } from "../../control-diagnostics.js";
 import { LOCAL_COMMANDS } from "../../twin-bridge.js";
 
 const NEUTRAL_MS = 300;
@@ -11,7 +12,7 @@ const FRAME_TIMEOUT_MS = 200;
 const TIMING = { activationMs: 220, fistMs: 300, trackingLossMs: 500 };
 
 export function createVisionController({
-  video, canvas, manager, onState = () => {},
+  video, canvas, manager, onState = () => {}, log = () => {},
   makeCamera = () => new CameraController(video),
   makeTracker = () => new HandTracker(),
   renderer = new VisionRenderer(canvas)
@@ -23,6 +24,11 @@ export function createVisionController({
   let calibrated = false;
   let collecting = false;
   let minimumConfidence = 0.8;
+  let detectionConfidence = 0.55;
+  let modelChanging = false;
+  let modelError = false;
+  let phase = "Sin fotogramas";
+  let decision = "Sin autorización de gestos";
   let status = "Cámara apagada";
   let message = "";
   let gesture;
@@ -44,8 +50,13 @@ export function createVisionController({
       command: LOCAL_COMMANDS[gesture?.code] ?? "DETENER",
       movement: activeCode == null ? "En pausa" : LOCAL_COMMANDS[activeCode],
       message,
-      diagnostics: detections.map(({ handedness, handednessScore, landmarks }) =>
-        `${handedness} · lateralidad ${Math.round((handednessScore ?? 0) * 100)}% · ${landmarks?.length ?? 0} puntos`).join("\n")
+      diagnostics: [
+        "Modelo: " + (tracker?.delegate ?? "sin delegado") + " · " + phase,
+        ...detections.map(({ handedness, handednessScore, landmarks }) =>
+          `${landmarks?.length ?? 0} puntos · ${handedness} · lateralidad ${Math.round((handednessScore ?? 0) * 100)}%`),
+        "Geometría: " + (gesture?.label ?? "sin clasificación"),
+        "Control: " + decision
+      ].join("\n")
     });
   }
 
@@ -79,12 +90,60 @@ export function createVisionController({
     return resolveHandGestures(poses);
   }
 
+  function safetyStop(reason) {
+    const hadControl = token != null;
+    stop(reason);
+    if (hadControl) manager.disarmReal?.(reason);
+  }
+
+  async function recoverModel(error) {
+    const active = tracker;
+    const gpu = active?.delegate === "GPU";
+    modelChanging = true;
+    resetCalibration();
+    status = gpu ? "Recuperando reconocimiento" : "Error de reconocimiento";
+    safetyStop("Inferencia interrumpida. Control de gestos detenido.");
+    log("MediaPipe", { phase: "inferencia", delegate: active?.delegate, error: errorName(error) });
+    try {
+      if (!gpu || !await active.useCPU()) {
+        if (tracker === active) modelError = true;
+      } else if (tracker === active) {
+        log("MediaPipe", { phase: "recuperado", delegate: "CPU" });
+        status = "Cámara activa · Modelo listo";
+        calibrate();
+      }
+    } catch (failure) {
+      if (tracker === active) {
+        modelError = true;
+        log("MediaPipe", { phase: "recuperación", delegate: "CPU", error: errorName(failure) });
+      }
+    } finally {
+      if (tracker === active) {
+        if (modelError) {
+          status = "Error de reconocimiento";
+          message = "La cámara sigue activa. Cierra y vuelve a abrir para cargar el modelo.";
+        }
+        modelChanging = false;
+        publish();
+      }
+    }
+  }
+
   function onFrame(sourceVideo, now) {
-    if (document.hidden) return close();
+    if (document.hidden || modelChanging || modelError) return;
     lastFrame = now;
-    detections = tracker.detect(sourceVideo, now);
+    try {
+      detections = tracker.detect(sourceVideo, now);
+    } catch (error) {
+      void recoverModel(error);
+      return;
+    }
+    phase = detections.length ? "Mano detectada" : "Buscando mano";
     gesture = observe(sourceVideo, detections);
     const neutral = gesture.neutral === true;
+    decision = token == null ? "Gestos deshabilitados" :
+      gesture.pose && gesture.confidence < minimumConfidence ? "Confianza de clasificación insuficiente" :
+      gesture.pose ? "Gesto válido" : gesture.label;
     if (neutral) {
       stableSince ??= now;
       samples++;
@@ -104,7 +163,7 @@ export function createVisionController({
       const valid = Boolean(neutral || code) && !changed;
       const decision = stability.update({ code, valid, fist: gesture.fist, neutral, now });
       if (decision.type === "DISARM") {
-        stop(decision.reason);
+        safetyStop(decision.reason);
       } else if (decision.type === "PAUSE") {
         activeCode = null;
         if (!manager.pause("vision", token, { neutral })) stop("Autorización perdida");
@@ -112,7 +171,7 @@ export function createVisionController({
       } else if (!manager.heartbeat("vision", token)) {
         stop("Autorización caducada");
       } else if (activeCode !== code || (!manager.isReal() && code < 9 && now - lastDispatch >= 100)) {
-        if (!manager.submit("vision", token, code)) stop("Orden rechazada");
+        if (!manager.submit("vision", token, code)) safetyStop("El controlador rechazó la orden.");
         else {
           activeCode = code;
           lastDispatch = now;
@@ -136,11 +195,11 @@ export function createVisionController({
     try {
       return await nextCamera.start(onFrame, fail, {
         async prepare() {
-          status = "Preparando reconocimiento";
+          status = "Cámara activa · Modelo cargando";
           publish();
           const nextTracker = makeTracker();
           try {
-            await nextTracker.initialize();
+            await nextTracker.initialize(detectionConfidence);
             if (!attempt.cancelled) tracker = nextTracker;
           } finally {
             if (tracker !== nextTracker) nextTracker.close();
@@ -149,11 +208,16 @@ export function createVisionController({
         onRecover() {
           status = "Recuperando conexión";
           resetCalibration();
-          stop("Se perdió el video. Vuelve a habilitar los gestos cuando se recupere.");
+          safetyStop("Se perdió el video. Vuelve a habilitar los gestos cuando se recupere.");
+        },
+        onResize() {
+          resetCalibration();
+          safetyStop("Cambió la orientación o el tamaño del video.");
+          if (!modelChanging && !modelError) calibrate();
         },
         onReady() {
-          status = "Cámara lista";
-          calibrate();
+          status = modelError ? "Error de reconocimiento" : "Cámara activa · Modelo listo";
+          if (!modelError && !modelChanging) calibrate();
         }
       });
     } catch (error) {
@@ -174,7 +238,7 @@ export function createVisionController({
   }
 
   function calibrate() {
-    if (!camera?.running) return false;
+    if (!camera?.running || modelError) return false;
     resetCalibration();
     collecting = true;
     stop("");
@@ -197,7 +261,27 @@ export function createVisionController({
     stop("Habilita los gestos con la palma abierta.");
   }
 
+  async function setDetection(value) {
+    if (![0.45, 0.55, 0.65].includes(value) || value === detectionConfidence || modelChanging) return;
+    detectionConfidence = value;
+    if (!tracker || modelError) return;
+    const active = tracker;
+    resetCalibration();
+    safetyStop("Se cambió la sensibilidad de cámara.");
+    modelChanging = true;
+    try {
+      await active.setDetection(value);
+      if (active === tracker) calibrate();
+    } catch (error) {
+      if (active === tracker) await recoverModel(error);
+    } finally {
+      if (active === tracker) modelChanging = false;
+    }
+  }
+
   function close() {
+    modelChanging = modelError = false;
+    phase = "Sin fotogramas";
     if (startup) startup.cancelled = true;
     camera?.stop();
     tracker?.close();
@@ -209,11 +293,13 @@ export function createVisionController({
   }
 
   function fail(error) {
+    safetyStop("Error de cámara. Control de gestos detenido.");
+    log("cámara", { phase: status, error: errorName(error) });
     close();
     status = "Error de cámara";
     message = error.message;
     publish();
   }
 
-  return { start, stop, calibrate, arm, setConfidence, close, publish };
+  return { start, stop, calibrate, arm, setConfidence, setDetection, close, publish };
 }

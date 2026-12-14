@@ -5,6 +5,7 @@ import { classifyStaticHand, resolveHandGestures } from "../../assets/js/modalit
 import { normalizeHandedness } from "../../assets/js/modalities/vision/hand-observation.js";
 import { createVisionController } from "../../assets/js/modalities/vision/vision-controller.js";
 import { CameraController } from "../../assets/js/modalities/vision/camera.js";
+import { HandTracker } from "../../assets/js/modalities/vision/hand-tracker.js";
 
 function hand(extended, thumb) {
   const points = Array.from({length: 21}, () => ({x: 0.5, y: 0.7, z: 0}));
@@ -111,12 +112,12 @@ function installCamera(t, getUserMedia) {
   t.after(() => { delete navigator.mediaDevices; });
 }
 
-test("20 aperturas al primer intento esperan video válido y liberan stream, callbacks y listeners", async t => {
+test("30 aperturas al primer intento esperan video válido y liberan stream, callbacks y listeners", async t => {
   const video = new FakeVideo();
   const camera = new CameraController(video);
   let stream, opened = 0, initialized = 0, inferred = 0;
   installCamera(t, async () => { opened++; return stream = fakeStream(); });
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 30; i++) {
     video.videoWidth = 0;
     const opening = camera.start(() => inferred++, assert.fail, { prepare() { initialized++; } });
     assert.equal(await camera.start(assert.fail, assert.fail), false);
@@ -136,7 +137,34 @@ test("20 aperturas al primer intento esperan video válido y liberan stream, cal
     assert.equal(video.callbacks.size, 0);
     assert.equal(video.srcObject, null);
   }
-  assert.equal(opened, 20);
+  assert.equal(opened, 30);
+});
+
+test("MediaPipe abandona GPU tras un fallo de inferencia y procesa tiempos crecientes con CPU", async () => {
+  const steps = [];
+  const timestamps = [];
+  const tracker = new HandTracker({
+    load: async () => async ({baseOptions: {delegate}}) => {
+      steps.push("open:" + delegate);
+      return {
+        close() { steps.push("close:" + delegate); },
+        detectForVideo(_, time) {
+          if (delegate === "GPU") throw new Error("GPU fixture failed");
+          timestamps.push(time);
+          return {landmarks: []};
+        }
+      };
+    }
+  });
+  await tracker.initialize();
+  assert.throws(() => tracker.detect({}, 10), /GPU fixture failed/);
+  assert.equal(await tracker.useCPU(), true);
+  tracker.detect({}, 10);
+  tracker.detect({}, 9);
+  assert.ok(timestamps[0] > 10 && timestamps[1] > timestamps[0]);
+  assert.equal(await tracker.useCPU(), false);
+  tracker.close();
+  assert.deepEqual(steps, ["open:GPU", "close:GPU", "open:CPU", "close:CPU"]);
 });
 
 test("Recupera un arranque sin fotogramas con un solo permiso y un solo reintento", async t => {

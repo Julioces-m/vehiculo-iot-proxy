@@ -68,6 +68,19 @@ export function localProposal(text, catalog) {
   return {valido: true, transcripcion: text, codigo: command.nombre, duracion_ms: duration};
 }
 
+const REMOTE_EVIDENCE = [
+  ["AVANZAR", /\b(?:avanza|desplaza(?:te)?|mueve(?:te)?|conduce)\b.*\b(?:adelante|al frente|hacia el frente)\b/],
+  ["RETROCEDER", /\b(?:retrocede|desplaza(?:te)?|mueve(?:te)?|conduce)\b.*\b(?:atras|reversa)\b/],
+  ["GIRAR_IZQUIERDA", /\b(?:gira|dobla|voltea|rota)\b.*\bizquierda\b/],
+  ["GIRAR_DERECHA", /\b(?:gira|dobla|voltea|rota)\b.*\bderecha\b/],
+  ["SUBIR_BRAZO", /\b(?:sube|eleva|levanta|alza)\b.*\bbrazo\b/],
+  ["BAJAR_BRAZO", /\b(?:baja|desciende)\b.*\bbrazo\b/],
+  ["ABRIR_PALA", /\b(?:abre|separa)\b.*\b(?:pala|cucharon)\b/],
+  ["CERRAR_PALA", /\b(?:cierra)\b.*\b(?:pala|cucharon)\b/],
+  ["LUZ", /\b(?:enciende|prende|activa)\b.*\b(?:luz|luces)\b/],
+  ["SONIDO", /\b(?:activa|toca|enciende)\b.*\b(?:sonido|bocina)\b/]
+];
+
 export async function resolveVoiceInstruction(input, catalog, fallback) {
   if (input.text) {
     try {
@@ -75,6 +88,16 @@ export async function resolveVoiceInstruction(input, catalog, fallback) {
     } catch (error) {
       if (error.unsafe) throw error;
     }
+  }
+  let expected;
+  if (input.remote) {
+    const phrase = voicePhrase(input.text ?? "");
+    const evidence = REMOTE_EVIDENCE.filter(([, pattern]) => pattern.test(phrase));
+    if (/\b(?:contrario|opuesto|excepto)\b/.test(phrase) ||
+        evidence.length !== 1 || !catalog.some(row => row.nombre === evidence[0][0])) {
+      throw new Error("Usa una instrucción inequívoca del catálogo REAL.");
+    }
+    expected = evidence[0][0];
   }
   const result = await fallback();
   const text = input.text ?? result?.transcripcion;
@@ -87,7 +110,11 @@ export async function resolveVoiceInstruction(input, catalog, fallback) {
   } catch (error) {
     if (error.unsafe) throw error;
   }
-  return result;
+  if (expected && (result?.valido !== true || result.codigo !== expected ||
+      !Number.isInteger(result.duracion_ms) || result.duracion_ms < 500 || result.duracion_ms > 1000)) {
+    throw new Error("La sugerencia de IA no coincide con la instrucción REAL.");
+  }
+  return expected ? { ...result, duracion_ms: 500 } : result;
 }
 
 export function activeCatalog(rows, base, vehicle) {

@@ -51,6 +51,12 @@ export class WakeWordManager {
     this.timer = this.defer(() => this.listen(), 220);
   }
 
+  restart() {
+    if (!this.current) return;
+    this.pause();
+    this.resume();
+  }
+
   listen() {
     const session = this.current;
     if (!this.running || this.recognition || !session) return;
@@ -84,7 +90,7 @@ export class WakeWordManager {
           session.lastFinal = now;
           session.failures = 0;
           session.networkFailures = 0;
-          this.final(text);
+          this.final(text, { confidence: result[0]?.confidence, final: true });
         } else this.interim(text);
       }
     };

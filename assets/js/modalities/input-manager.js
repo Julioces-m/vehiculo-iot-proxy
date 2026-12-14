@@ -224,6 +224,8 @@ export function createInputManager({
     submit,
     release,
     isReal: () => getMode() === "REAL",
+    canMoveReal: () => getMode() === "REAL" && Boolean(real?.ready()),
+    disarmReal: reason => { if (getMode() === "REAL") real?.disarm?.(reason); },
     permits: code => getMode() === "DEMO" || Boolean(real?.permits(code)),
     completion: (source, token) => source === owner && token === generation ? completion : undefined,
     stopReal: () => real?.emergencyStop() ?? false,

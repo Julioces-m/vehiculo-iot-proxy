@@ -1,4 +1,4 @@
-import { createInputManager } from "./modalities/input-manager.js";
+import { createInputManager } from "./modalities/input-manager.js?v=control-movil-v1";
 // TWIN_MULTIMODAL_CONTROL_V1
 
 import { runLocalSequence } from "./twin-sequences.js";
@@ -38,7 +38,7 @@ function rememberLatch(context, unsafe) {
   return false;
 }
 
-export function createControl(api, { confirmMovement, onDenied }) {
+export function createControl(api, { confirmMovement, onDenied, log = () => {} }) {
   const get = id => document.getElementById(id);
   const buttons = [...document.querySelectorAll("[data-command]")];
   const picker = get("demo-select");
@@ -62,6 +62,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
   let safetyConsent;
   let armFailure = "";
   let verifiedStop;
+  let blurred = false;
+  let focusTimer;
+  let reportedArmState;
 
   const armPanel = document.createElement("div");
   armPanel.className = "twin-arm-panel";
@@ -78,18 +81,23 @@ export function createControl(api, { confirmMovement, onDenied }) {
   armPanel.append(armStatus, armButton);
   get("modalities-panel").querySelector("nav").after(armPanel);
 
-  function realBlockReason() {
+  function safetyBlockReason() {
     if (!current || current.signal?.aborted || !current.user) return "Selecciona un vehículo con una sesión válida.";
     if (!navigator.onLine) return "El navegador está sin conexión.";
-    if (document.hidden || !document.hasFocus() || get("dashboard").hidden ||
-        document.querySelector('[data-view="control"]').hidden) return "Vuelve a la pestaña de control.";
     const link = getTwinLink();
-    if (!current.detail || !motion || !link.apiReady) return "La API todavía no verifica el vehículo.";
-    if (!allowed("vehiculos.monitorear") || !allowed("vehiculos.controlar") ||
-        !permits(STOP) || !DIRECTIONS.some(permits)) return "Faltan permisos o comandos activos de control.";
+    if (!link.apiReady) return "La API no está disponible.";
     if (!link.connected || link.vehicleId !== current.vehicle.id_vehiculo) return "WSS sin autenticar para este vehículo.";
     if (link.presence !== true) return "El dispositivo no está disponible.";
+    if (!current.detail || current.detailVerified === false || !motion) return "La API no pudo verificar el vehículo.";
+    if (!allowed("vehiculos.monitorear") || !allowed("vehiculos.controlar") ||
+        !permits(STOP) || !DIRECTIONS.some(permits)) return "Faltan permisos o comandos activos de control.";
     return "";
+  }
+
+  function realBlockReason() {
+    return safetyBlockReason() ||
+      (blurred || document.hidden || !document.hasFocus() || get("dashboard").hidden ||
+        document.querySelector('[data-view="control"]').hidden ? "Vuelve a la pestaña de control." : "");
   }
 
   const realReady = () => realBlockReason() === "";
@@ -108,6 +116,10 @@ export function createControl(api, { confirmMovement, onDenied }) {
     const issue = (armed ? realBlockReason() : blocked) || armFailure ||
       (motion?.snapshot().latched ? "Detención sin confirmar. Verifica DETENER al reintentar." : "");
     const state = armPending ? "VERIFICANDO" : issue ? "BLOQUEADO" : armed ? "ARMADO" : "DESARMADO";
+    if (reportedArmState !== state) {
+      log("armado", { previous: reportedArmState, next: state, reason: state === "BLOQUEADO" ? issue : undefined });
+      reportedArmState = state;
+    }
     armStatus.dataset.state = state;
     armStatus.textContent = safetyPrompt
       ? state + " · Confirma que la zona está despejada, hay un corte físico disponible y la prueba está autorizada y supervisada."
@@ -119,9 +131,11 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   function disarm(reason = "Control REAL desarmado", {
-    closeAuxiliary = true, forceStop = false, preserveSetup = false, keepConsent = false
+    closeAuxiliary = true, forceStop = false, keepConsent = false
   } = {}) {
     const wasLive = armed || armPending;
+    if (wasLive) log("desarmado", { previous: armed ? "ARMADO" : "VERIFICANDO", next: "DESARMADO", reason });
+    clearTimeout(focusTimer);
 
     armed = false;
     armPending = false;
@@ -147,7 +161,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       }
 
       joystick.stop();
-      if (closeAuxiliary) releaseAuxiliary(reason, preserveSetup);
+      if (closeAuxiliary) releaseAuxiliary(reason);
       tell("command-feedback", reason);
     }
 
@@ -317,6 +331,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     dispatch: sendLocalCommand,
     real: {
       ready: () => armed && auxiliaryAvailable(),
+      disarm: reason => disarm(reason),
       permits: auxiliaryPermits,
       start: startAuxiliaryPulse,
       stop: stopAuxiliaryPulse,
@@ -359,14 +374,17 @@ export function createControl(api, { confirmMovement, onDenied }) {
       Number(row.codigo) === code && row.nombre === LOCAL_COMMANDS[code]);
   }
 
-  function auxiliaryAvailable() {
-    return isDemo() || (
+  function auxiliaryAuthorized() {
+    return (
       Number(current?.vehicle?.id_vehiculo) === 1 &&
       company() === null &&
-      realReady() &&
       auxiliaryPermits(STOP) &&
       DIRECTIONS.some(auxiliaryPermits)
     );
+  }
+
+  function auxiliaryAvailable() {
+    return isDemo() || (auxiliaryAuthorized() && realReady());
   }
 
   function startAuxiliaryPulse(code, duration = 500) {
@@ -409,14 +427,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
     return pulse.stopping;
   }
 
-  function releaseAuxiliary(reason, preserveSetup = false) {
+  function releaseAuxiliary(reason) {
     if (inputManager.isBusy()) {
       inputManager.release(reason);
     }
 
     document.dispatchEvent(
       new CustomEvent("modality:interrupt", {
-        detail: { reason, preserveSetup }
+        detail: { reason }
       })
     );
   }
@@ -631,9 +649,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
       verifiedStop = commandCatalog().find(row => Number(row.codigo) === STOP);
     }
     if (!isDemo() && (armed || armPending) &&
-        (!realReady() || (selectedModality !== "manual" && !auxiliaryAvailable()) ||
+        ((safetyBlockReason() || (selectedModality !== "manual" && !auxiliaryAuthorized())) ||
          (inputManager.snapshot().activeCode !== null && !auxiliaryPermits(inputManager.snapshot().activeCode)))) {
-      disarm("Autorización perdida. Rearmado manual requerido.");
+      disarm(safetyBlockReason() || "Autorización del comando perdida.");
     }
     if (!motion) tell("joystick-status", "Selecciona una unidad autorizada.");
     else if (!permits(STOP) || !DIRECTIONS.some(permits)) {
@@ -694,6 +712,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     tell("command-reported", "Sin confirmación");
     tell("command-feedback", "Esperando respuesta de la API.");
 
+    log("orden REST", { code, auxiliary });
     action.promise = transmit();
 
     clearTimeout(pulseTimer);
@@ -724,6 +743,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
           && Number(event.vehiculo_id) === context.vehicle.id_vehiculo
           && typeof event.id_orden === "string" && event.id_orden.length > 0;
         action.result = { confirmed, timestamp: event?.timestamp };
+        log("ACK REST", { code, confirmed });
 
         console.info("[ACK54]", {
             codigo: code,
@@ -741,6 +761,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
             : accepted ? "La API aceptó la orden. Falta confirmación del dispositivo." : "La API no confirmó que aceptó la orden.");
         }
       } catch (error) {
+        log("ACK REST", { code, confirmed: false, http: error.status });
         action.result = {
           interrupted: error.detail?.estado === "interrumpido",
           rejected: [400, 401, 403, 404, 422].includes(error.status) || error.detail?.estado === "envio_cancelado"
@@ -850,24 +871,23 @@ export function createControl(api, { confirmMovement, onDenied }) {
   });
 
   function refreshAvailability() {
-    if (realBlockReason()) {
+    const issue = safetyBlockReason() || (selectedModality !== "manual" && !auxiliaryAuthorized()
+      ? "Modalidad auxiliar no autorizada para esta unidad." : "");
+    if (issue) {
       safetyConsent = undefined;
       safetyPrompt = false;
+      if (!isDemo() && (armed || armPending)) disarm(issue);
     }
-    if (!isDemo() && (armed || armPending) &&
-        (!realReady() || (selectedModality !== "manual" && !auxiliaryAvailable()))) {
-      disarm("Conexion perdida. Rearmado manual requerido.");
-    } else {
-      renderControls();
-    }
+    renderControls();
     document.dispatchEvent(new Event("modality:availability"));
   }
   document.addEventListener("twin:link", refreshAvailability);
-  window.addEventListener("focus", refreshAvailability);
-
-  window.addEventListener("offline", () => {
-    if (!isDemo()) interruptAll();
+  window.addEventListener("focus", () => {
+    blurred = false;
+    clearTimeout(focusTimer);
+    refreshAvailability();
   });
+  window.addEventListener("offline", () => { if (!isDemo()) interruptAll("El navegador está sin conexión."); });
 
   document.addEventListener("twin:before-mode", event => {
     releaseAuxiliary("Cambio de modo DEMO/REAL");
@@ -897,23 +917,40 @@ export function createControl(api, { confirmMovement, onDenied }) {
     setContext(current, "", true);
   });
 
-  function interruptAll(event) {
+  function interruptAll(reason = "Interacción de control interrumpida.") {
     cancelLocalDemo();
-    const preserveSetup = event?.type === "blur" && !inputManager.isBusy();
-
-    if (!isDemo()) {
-      disarm("Interaccion interrumpida. REAL desarmado.", { preserveSetup });
-    } else {
-      releaseAuxiliary("Interaccion interrumpida", preserveSetup);
+    if (!isDemo()) disarm(reason);
+    else {
+      releaseAuxiliary(reason);
       joystick.stop();
     }
   }
 
-  window.addEventListener("blur", interruptAll);
-  window.addEventListener("pagehide", interruptAll);
-
+  window.addEventListener("blur", () => {
+    blurred = true;
+    clearTimeout(focusTimer);
+    const position = motion?.snapshot();
+    const moving = order || auxiliaryPulse || sequenceBusy() || position?.active || position?.moving || position?.stopping;
+    if (!isDemo() && (moving || armPending)) {
+      interruptAll("Pérdida de foco durante una maniobra o verificación.");
+      return;
+    }
+    releaseAuxiliary("Pérdida temporal de foco.");
+    joystick.stop();
+    renderControls();
+    if (!isDemo() && armed) {
+      focusTimer = setTimeout(() => {
+        if (blurred && armed) interruptAll("La pestaña de control perdió el foco.");
+      }, 600);
+    }
+  });
+  window.addEventListener("pagehide", () => interruptAll("Página suspendida."));
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) interruptAll();
+    if (document.hidden) interruptAll("Pestaña en segundo plano.");
+    else {
+      blurred = !document.hasFocus();
+      refreshAvailability();
+    }
   });
 
   return {

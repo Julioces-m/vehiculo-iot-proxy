@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon/favicon.svg">
   <link rel="stylesheet" href="./assets/css/bootstrap.min.css">
   <link rel="stylesheet" href="./assets/css/styles.css">
-  <link rel="stylesheet" href="./assets/css/twin.css?v=vision-manos-v1">
+  <link rel="stylesheet" href="./assets/css/twin.css?v=control-movil-v1">
   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
   <link rel="stylesheet" href="./assets/css/modalities.css">
 </head>
@@ -147,6 +147,11 @@
           <button type="button" id="auxiliary-stop" class="btn btn-danger"
                   data-command="11" hidden>DETENER</button>
           <p id="auxiliary-feedback" class="microcopy" role="status" hidden></p>
+          <details id="control-diagnostics">
+            <summary>Diagnóstico de control</summary>
+            <button type="button" id="control-diagnostic-copy" class="btn btn-outline-secondary">Copiar registro</button>
+            <textarea id="control-diagnostic-output" class="form-control" rows="6" readonly aria-label="Registro de control"></textarea>
+          </details>
 
           <section id="vision-panel" hidden
                    aria-labelledby="vision-title">
@@ -257,6 +262,12 @@
             </details>
             <details>
               <summary>Diagnóstico de cámara</summary>
+              <label for="vision-detection">Sensibilidad de detección</label>
+              <select id="vision-detection" class="form-select">
+                <option value="0.45">Alta</option>
+                <option value="0.55" selected>Normal</option>
+                <option value="0.65">Baja</option>
+              </select>
               <label for="vision-confidence">Confianza mínima del gesto</label>
               <select id="vision-confidence" class="form-select">
                 <option value="0.76">76 %</option>
@@ -439,8 +450,7 @@
   <h3 id="voice-title">5.3 Inteligencia artificial por voz</h3>
 
   <p class="microcopy">
-    Control mediante instrucciones de voz con confirmación individual.
-    Palabra de activacion: Excavadora.
+    Activa el asistente y di «Excavadora» seguido de la orden. En REAL se requiere armado previo.
   </p>
 
   <div class="voice-settings">
@@ -480,7 +490,7 @@
 
     <p id="voice-transcript">Sin instrucciones</p>
 
-    <small>Propuesta de IA</small>
+    <small>Comando interpretado</small>
 
     <h3 id="voice-proposal">DETENER</h3>
 
@@ -500,11 +510,6 @@
   </button>
 
   <div class="voice-actions">
-
-    <button type="button" id="voice-confirm"
-            class="btn btn-success" disabled>
-      Confirmar
-    </button>
 
     <button type="button" id="voice-cancel"
             class="btn btn-outline-secondary" disabled>
@@ -820,7 +825,7 @@
     </footer>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-  <script type="module" src="./assets/js/main.js?v=vision-manos-v1"></script>
+  <script type="module" src="./assets/js/main.js?v=control-movil-v1"></script>
   <script type="module" src="./assets/js/twin-viewer.js"></script>
 </body>
 </html>

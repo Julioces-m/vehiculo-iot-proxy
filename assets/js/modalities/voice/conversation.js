@@ -1,33 +1,22 @@
-import {spokenText, splitWake} from "./wake-word-manager.js";
-import { isUnsafeInstruction, isVoiceStop } from "./config.js";
+import { spokenText, splitWake } from "./wake-word-manager.js?v=control-movil-v1";
+import { isVoiceStop } from "./config.js";
 
 export const CONVERSATION = Object.freeze({
   OFF: "DESACTIVADO", LISTEN: "ESCUCHANDO", WAKE: "ACTIVADO", CAPTURE: "CAPTURANDO",
-  THINK: "INTERPRETANDO", CONFIRM: "ESPERANDO_CONFIRMACION", CONFIRMED: "CONFIRMADO",
-  SPEAK: "RESPONDIENDO", CANCELED: "CANCELADO", ERROR: "ERROR", STOP: "DETENER",
+  THINK: "INTERPRETANDO", EXECUTE: "EJECUTANDO", CANCELED: "CANCELADO",
+  ERROR: "ERROR", STOP: "DETENER"
 });
 
-const YES = new Set(["confirmar", "si confirmar", "confirmo el movimiento"]);
-const CANCEL = new Set(["cancelar", "no", "no confirmo", "cancela el movimiento"]);
-const INFO = new Set(["que puedes hacer", "que haces", "ayuda", "cuales son los comandos", "como funciona"]);
-const ACTION = Object.freeze({
-  AVANZAR: "avanzar", RETROCEDER: "retroceder", GIRAR_IZQUIERDA: "girar a la izquierda",
-  GIRAR_DERECHA: "girar a la derecha", SUBIR_BRAZO: "levantar el brazo", BAJAR_BRAZO: "bajar el brazo",
-  ABRIR_PALA: "abrir la pala", CERRAR_PALA: "cerrar la pala", LUZ: "encender la luz", SONIDO: "activar el sonido",
-  DETENER: "detener",
-});
+const MAX_INTERPRETATION_MS = 5000;
+const MIN_REAL_CONFIDENCE = 0.65;
 
 export class Conversation {
-  constructor({propose, command, speech, chat, show, recognition, audio, fault,
-    canSuggest, now = () => performance.now(), defer = (fn, ms) => setTimeout(fn, ms),
-    clear = timer => clearTimeout(timer), instructionMs = 7000, confirmationMs = 10000}) {
-    Object.assign(this, {propose, command, speech, chat, show, recognition, audio, fault, canSuggest,
-      now, defer, clear, instructionMs, confirmationMs});
+  constructor({ propose, command, chat, show, recognition, audio, fault,
+    canMove = () => true, now = () => performance.now() }) {
+    Object.assign(this, { propose, command, chat, show, recognition, audio, fault, canMove, now });
     this.state = CONVERSATION.OFF;
     this.enabled = false;
     this.epoch = 0;
-    this.timer = null;
-    this.proposal = null;
   }
 
   start(keyword, continuous) {
@@ -35,7 +24,7 @@ export class Conversation {
     this.enabled = true;
     this.keyword = keyword;
     this.continuous = continuous;
-    this.status(continuous ? CONVERSATION.LISTEN : CONVERSATION.WAKE);
+    this.ready();
     return true;
   }
 
@@ -46,170 +35,99 @@ export class Conversation {
 
   invalidate() {
     this.epoch++;
-    this.clear(this.timer);
     this.audio.cancelSegment();
-    this.speech.cancel();
-    this.proposal = null;
-    this.deadline = 0;
+    this.command.disarm();
     return this.epoch;
   }
 
-  end(error = false) {
+  end() {
     this.enabled = false;
     this.invalidate();
     this.recognition.stop();
-    this.command.disarm();
-    this.status(error ? CONVERSATION.ERROR : CONVERSATION.OFF);
+    this.status(CONVERSATION.OFF);
   }
 
   ready() {
-    this.clear(this.timer);
-    this.audio.cancelSegment();
     this.status(this.continuous ? CONVERSATION.LISTEN : CONVERSATION.WAKE);
   }
 
-  async reply(message, after, ticket = this.epoch) {
+  finish(message) {
     this.chat("Asistente", message);
-    if (this.continuous) {
-      if (ticket !== this.epoch || !this.enabled) return false;
-      after();
-      return true;
-    }
-    this.recognition.pause();
-    this.status(CONVERSATION.SPEAK);
-    await this.speech.speak(message);
-    if (ticket !== this.epoch || !this.enabled) return false;
-    after();
-    if (this.continuous) this.recognition.resume();
-    return true;
-  }
-
-  waiting() {
-    this.status(CONVERSATION.WAKE);
-    this.clear(this.timer);
-    this.timer = this.defer(() => {
-      this.chat("Asistente", "No detecté una instrucción a tiempo.");
-      this.ready();
-    }, this.instructionMs);
+    this.ready();
   }
 
   async manualCapture() {
-    if (!this.enabled || this.continuous) return;
+    if (!this.enabled || this.continuous || this.state !== CONVERSATION.WAKE) return;
+    if (this.command.mode === "remote" && !this.canMove()) return this.finish("Arma el control REAL antes de grabar.");
     this.status(CONVERSATION.CAPTURE);
     const ticket = this.epoch;
     const input = await this.audio.segment();
     if (ticket !== this.epoch || !this.enabled) return;
-    if (!input?.blob) {
-      if (!input?.issue) return;
-      await this.reply(input.issue, () => this.ready());
-      return;
-    }
-    await this.interpret({audio: input.blob});
+    if (!input?.blob) return this.finish(input?.issue || "No se recibió audio.");
+    await this.interpret({ audio: input.blob });
   }
 
   async interpret(input) {
+    const remote = this.command.mode === "remote";
     const ticket = ++this.epoch;
-    this.clear(this.timer);
+    const started = this.now();
     if (input.text) this.chat("Tú", input.text);
-    this.audio.cancelSegment();
     this.status(CONVERSATION.THINK);
-    const outcome = await this.propose(input);
-    if (ticket !== this.epoch || !this.enabled) return;
-    if (outcome?.critical) {
-      this.fault(outcome.message);
-      return;
-    }
+    const outcome = await this.propose({ ...input, remote, keyword: this.keyword });
+    if (ticket !== this.epoch || !this.enabled) return false;
+    if (outcome?.critical) return this.fault(outcome.message);
     const proposal = outcome?.proposal;
     if (!proposal || proposal !== this.command.proposal) {
-      await this.reply(outcome?.message || "No identifiqué una instrucción válida.", () => this.ready(), ticket);
-      return;
+      return this.finish(outcome?.message || "No identifiqué una instrucción válida.");
     }
     if (proposal.number === 11) return this.stop();
     if (!input.text) this.chat("Tú", proposal.transcripcion);
-    this.proposal = proposal;
-    await this.reply("¿Confirmas " + ACTION[proposal.codigo] + "?", () => {
-      this.deadline = this.now() + this.confirmationMs;
-      this.status(CONVERSATION.CONFIRM);
-      this.timer = this.defer(() => this.expire(), this.confirmationMs);
-    }, ticket);
-  }
-
-  expire() {
-    if (this.state !== CONVERSATION.CONFIRM) return;
-    this.invalidate();
-    this.command.disarm("La propuesta de voz caducó.");
-    this.chat("Asistente", "La propuesta caducó.");
-    this.ready();
-  }
-
-  async confirm() {
-    if (this.state !== CONVERSATION.CONFIRM || !this.proposal) return false;
-    if (this.now() >= this.deadline || this.proposal !== this.command.proposal) {
-      this.expire();
-      return false;
+    if (this.now() - started > MAX_INTERPRETATION_MS || (remote && !this.canMove())) {
+      this.command.disarm();
+      return this.finish("La instrucción caducó o el control REAL está desarmado.");
     }
-    const ticket = this.invalidate();
-    this.status(CONVERSATION.CONFIRMED);
-    const ok = await this.command.confirm();
+    this.status(CONVERSATION.EXECUTE);
+    const ok = await this.command.execute();
     if (ticket !== this.epoch || !this.enabled) return false;
-    await this.reply(ok ? "Comando confirmado." : "No se pudo confirmar el comando.", () => this.ready(), ticket);
+    this.finish(ok
+      ? remote ? "Movimiento y detención confirmados." : "Simulación terminada."
+      : "Movimiento rechazado o detención sin confirmar.");
     return ok;
   }
 
-  async cancel() {
-    const ticket = this.invalidate();
-    this.command.disarm("Solicitud de voz cancelada.");
-    this.status(CONVERSATION.CANCELED);
-    if (this.enabled) await this.reply("Movimiento cancelado.", () => this.ready(), ticket);
+  cancel(reason = "Instrucción cancelada.") {
+    this.invalidate();
+    if (this.enabled) this.finish(reason);
   }
 
   async stop() {
-    const ticket = this.invalidate();
-    const local = this.command.mode === "local";
+    if (this.state === CONVERSATION.STOP) return false;
+    this.audio.cancelSegment();
+    const ticket = ++this.epoch;
     this.status(CONVERSATION.STOP);
     const ok = await this.command.stop();
-    if (ticket !== this.epoch) return ok;
-    if (!this.enabled) {
-      this.status(CONVERSATION.OFF);
-      return ok;
+    if (ticket === this.epoch) {
+      if (this.enabled) this.finish(ok ? "Detención confirmada." : "La detención no se confirmó.");
+      else this.status(CONVERSATION.OFF);
     }
-    const message = ok ? (local ? "Simulación detenida." : "El backend confirmó la orden DETENER.") :
-      "La detención no se confirmó.";
-    await this.reply(message, () => this.ready(), ticket);
     return ok;
   }
 
-  async receive(text) {
-    if (!this.enabled || !this.continuous) return;
+  async receive(text, { confidence = 0, final = true } = {}) {
+    if (!this.enabled || !this.continuous || !final) return;
     const triggered = splitWake(text, this.keyword);
     const words = triggered ?? spokenText(text);
     if (isVoiceStop(words)) {
-      if (this.state === CONVERSATION.STOP) return;
       this.chat("Tú", words);
       return this.stop();
     }
-    if ([CONVERSATION.THINK, CONVERSATION.CAPTURE, CONVERSATION.CONFIRMED, CONVERSATION.STOP].includes(this.state)) return;
-    const explicit = words.replace(/,\s*/g, " ");
-    const replacing = this.state === CONVERSATION.CONFIRM;
-    if (replacing) {
-      if (YES.has(explicit) || CANCEL.has(explicit)) {
-        this.chat("Tú", words);
-        return YES.has(explicit) ? this.confirm() : this.cancel();
+    if (this.state !== CONVERSATION.LISTEN || triggered === null || !words) return;
+    if (this.command.mode === "remote") {
+      if (!this.canMove()) return this.finish("Arma el control REAL antes de dar órdenes.");
+      if (!Number.isFinite(confidence) || confidence < MIN_REAL_CONFIDENCE) {
+        return this.finish("Reconocimiento poco confiable. Repite la instrucción.");
       }
-      if (!this.canSuggest(words) && !isUnsafeInstruction(words) && triggered === null) return;
-      this.invalidate();
-      this.command.disarm("Propuesta anterior invalidada.");
-      this.ready();
     }
-    if (YES.has(explicit) || CANCEL.has(explicit)) return;
-    if (triggered === null && !replacing && this.state !== CONVERSATION.WAKE) return;
-    if (!words) return this.reply("Te escucho.", () => this.waiting());
-    if (INFO.has(words)) {
-      this.chat("Tú", words);
-      this.audio.cancelSegment();
-      this.clear(this.timer);
-      return this.reply("Puedo interpretar los comandos de la excavadora y ejecutarlos tras tu confirmación. Di confirmar, cancelar o detente.", () => this.ready());
-    }
-    return this.interpret({text: words});
+    return this.interpret({ text: words });
   }
 }

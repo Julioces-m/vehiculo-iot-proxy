@@ -36,6 +36,16 @@ export class TwinVoiceCommand extends CommandController {
     this.heartbeatTimer = null;
 
     super.invalidate();
+    this.finishLocal?.();
+    this.finishLocal = null;
+  }
+
+  async execute() {
+    const accepted = await this.confirm();
+    if (accepted && this.mode === "local" && this.active) {
+      await new Promise(resolve => { this.finishLocal = resolve; });
+    }
+    return accepted;
   }
 
   async confirm() {

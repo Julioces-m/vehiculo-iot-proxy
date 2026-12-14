@@ -108,3 +108,50 @@ test("DETENER invalida el reenvío de un movimiento que esperaba renovar la sesi
   await assert.rejects(movement, error => error.detail?.estado === "envio_cancelado");
   assert.deepEqual(calls, [1, 11]);
 });
+
+test("WebSocket comparte la obtención del token y descarta eventos de conexiones anteriores", async t => {
+  const { VehicleSocket } = await import("../assets/js/websocket.js");
+  const original = globalThis.WebSocket;
+  const opened = [];
+  const calls = [];
+  const received = [];
+  let grant;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    readyState = 0;
+    constructor() { opened.push(this); }
+    send() {}
+    close() { this.readyState = 3; }
+  };
+  const panel = new VehicleSocket({
+    vehicleId: 1,
+    getAccessToken(rejected) {
+      calls.push(rejected);
+      return calls.length === 1 ? new Promise(resolve => { grant = resolve; }) : "renovado";
+    },
+    onStatus() {}, onMessage: message => received.push(message.tipo_evento)
+  });
+  t.after(() => { panel.disconnect(); globalThis.WebSocket = original; });
+  const pending = panel.connect();
+  await panel.connect();
+  assert.equal(calls.length, 1);
+  grant("primero");
+  await pending;
+  const [old] = opened;
+  const message = (ws, tipo_evento) => ws.onmessage({
+    data: JSON.stringify({tipo_evento, rol_conexion: "panel", vehiculo_id: 1})
+  });
+  message(old, "autenticacion_exitosa");
+  old.onclose({ code: 1008, reason: "Token expired" });
+  message(old, "autenticacion_exitosa");
+  message(old, "dispositivo_conectado");
+  await panel.connect();
+  const next = opened[1];
+  assert.deepEqual(calls, [null, "primero"]);
+  message(next, "dispositivo_conectado");
+  message(next, "autenticacion_exitosa");
+  message(old, "dispositivo_desconectado");
+  message(next, "dispositivo_conectado");
+  assert.deepEqual(received, ["autenticacion_exitosa", "autenticacion_exitosa", "dispositivo_conectado"]);
+});

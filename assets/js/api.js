@@ -335,8 +335,9 @@ export const api = {
     await refreshSession();
     return getCurrentUser();
   },
-  getWebSocketAccessToken() {
-    return accessToken && accessExpiresAt > Date.now() + 5000 ? accessToken : refreshSession();
+  getWebSocketAccessToken(rejectedToken) {
+    return accessToken && accessToken !== rejectedToken && accessExpiresAt > Date.now() + 5000
+      ? accessToken : refreshSession();
   },
   health: options => sendRequest("/health", options),
   vehicles: options => request("/api/v1/vehiculos", options),

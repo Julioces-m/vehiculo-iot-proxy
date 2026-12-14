@@ -1,30 +1,25 @@
-import { bindModalityPanel } from "./modalities/modality-panel.js?v=vision-manos-v1";
+import { bindModalityPanel } from "./modalities/modality-panel.js?v=control-movil-v1";
 // TWIN_MODALITY_PANEL_V1
 
-import { receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
-import { api } from "./api.js?v=54-demos-v4";
+import { getTwinLink, receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
+import { api } from "./api.js?v=control-movil-v1";
 import { bindAuthentication } from "./authentication.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";
-import { createControl } from "./control.js?v=vision-manos-v1";
+import { createControl } from "./control.js?v=control-movil-v1";
 import { createMonitoring } from "./monitoring.js";
 import { startNavigation } from "./navigation.js";
 import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "./state.js";
-import { VehicleSocket } from "./websocket.js";
+import { VehicleSocket } from "./websocket.js?v=control-movil-v1";
+import { bindControlDiagnostics } from "./control-diagnostics.js";
 
 const get = id => document.getElementById(id);
 const pickers = [...document.querySelectorAll("[data-vehicle-picker]")];
 const connectivity = createConnectivity(api, updateHistoryScope);
 const renderAdministration = createAdministration(api);
 const monitor = createMonitoring({ refresh: () => reconcile() });
-console.info("[API54]", {
-    demoSteps: typeof api.demoSteps,
-    runDemo: typeof api.runDemo,
-    cancelDemo: typeof api.cancelDemo,
-    funciones: Object.keys(api)
-});
-
-const control = createControl(api, { confirmMovement, onDenied });
+const log = bindControlDiagnostics();
+const control = createControl(api, { confirmMovement, onDenied, log });
 
 // TWIN_VOICE_CONTEXT_V1
 const modalities = bindModalityPanel(
@@ -32,6 +27,7 @@ const modalities = bindModalityPanel(
   {
     auxiliaryAvailable: control.auxiliaryAvailable,
     changeModality: control.changeModality,
+    log,
     getVoiceContext: () => {
       if (
         !session ||
@@ -82,6 +78,15 @@ let clockTimer;
 let auditTimer;
 let vehicleLoading = false;
 let historyScope = null;
+let lastLink = {};
+document.addEventListener("twin:link", () => {
+  const { connected, presence, apiReady } = getTwinLink();
+  if (connected !== lastLink.connected || presence !== lastLink.presence || apiReady !== lastLink.apiReady) {
+    log("enlace", { authenticated: connected, device: presence ?? "sin verificar", api: apiReady });
+    lastLink = { connected, presence, apiReady };
+  }
+});
+
 
 function confirmMovement(event) {
   if (!selection || Number(event?.vehiculo_id) !== selection.vehicle.id_vehiculo) return false;
@@ -115,7 +120,7 @@ function disconnectSocket(status = "idle") {
   socket?.disconnect();
   socket = null;
   connectivity.setSocket(status);
-    setTwinConnection(selection?.vehicle.id_vehiculo ?? null, status);
+  setTwinConnection(selection?.vehicle.id_vehiculo ?? null, status);
 }
 
 function startSocket(context) {
@@ -125,17 +130,24 @@ function startSocket(context) {
   }
   if (socket) return;
 
-  socket = new VehicleSocket({
+  let previous = "idle";
+  const client = new VehicleSocket({
     vehicleId: context.vehicle.id_vehiculo,
-    getAccessToken: () => api.getWebSocketAccessToken(),
-    onStatus(status) {
-      if (selection !== context) return;
+    getAccessToken: rejected => api.getWebSocketAccessToken(rejected),
+    onStatus(status, details) {
+      if (selection !== context || socket !== client) return;
+      if (previous === "connected" && status !== "connected") {
+        context.detailVerified = false;
+        context.verificationEpoch = (context.verificationEpoch ?? 0) + 1;
+      }
+      log("WSS", { previous, next: status, code: details?.code, reason: details?.reason });
+      previous = status;
       connectivity.setSocket(status);
-    setTwinConnection(selection?.vehicle.id_vehiculo ?? null, status);
+      setTwinConnection(context.vehicle.id_vehiculo, status);
       if (status === "connected") reconcile();
     },
     onMessage(event) {
-      if (selection !== context || !context.detail) return;
+      if (selection !== context || socket !== client || !context.detail) return;
       // TWIN_INITIAL_PRESENCE
       if (event.tipo_evento === "conexion_inicial"
           && Number(event.estado?.id_vehiculo) === context.vehicle.id_vehiculo) {
@@ -151,27 +163,17 @@ function startSocket(context) {
           }
       }
 
-      console.info("[IoT WSS]", {
-          tipo_evento: event.tipo_evento,
-          vehiculo_id: event.vehiculo_id,
-          conectado: event.conectado,
-          estado: event.estado,
-          codigo: event.codigo,
-          id_orden: event.id_orden,
-          timestamp: event.timestamp,
-          duracion: event.duracion,
-          duracion_ms: event.duracion_ms
-      });
-
       if (event.tipo_evento === "dispositivo_conectado" && event.conectado === true) connectivity.setDevice(true);
       if (event.tipo_evento === "dispositivo_desconectado" && event.conectado === false) connectivity.setDevice(false);
       receiveTwinEvent(event);
       const confirmed = confirmMovement(event);
+      if (confirmed) log("ACK WSS", { code: Number(event.codigo), confirmed: true });
       control.onEvent(event);
       if (event.tipo_evento !== "movimiento_individual" || confirmed) monitor.logEvent(event);
     }
   });
-  socket.connect();
+  socket = client;
+  void client.connect();
 }
 
 function updateHistoryScope(scope) {
@@ -209,7 +211,8 @@ function renderSelection(message = "") {
 function selectVehicle(id, message = "") {
   const vehicle = session?.vehicles.find(row => row.id_vehiculo === id);
   if (vehicle && selection?.vehicle.id_vehiculo === id) return;
-  control.interrupt();
+  control.interrupt("Cambió el contexto de la unidad.");
+  modalities.suspend("Cambió el contexto de la unidad.");
   selection?.controller.abort();
   disconnectSocket();
   selection = null;
@@ -238,12 +241,13 @@ function onDenied(status) {
 async function reconcile() {
   const context = selection;
   if (!context || context.request) return;
+  const verificationEpoch = context.verificationEpoch;
   const request = api.vehicle(context.vehicle.id_vehiculo, { signal: context.signal });
   context.request = request;
   monitor.renderStatus(context, context.detail, "", true);
   try {
     const detail = await request;
-    if (selection !== context) return;
+    if (selection !== context || verificationEpoch !== context.verificationEpoch) return;
     if (Number(detail?.id_vehiculo) !== context.vehicle.id_vehiculo) {
       throw new Error("La API devolvió un detalle que no coincide con la unidad seleccionada.");
     }
@@ -252,24 +256,27 @@ async function reconcile() {
       return;
     }
     context.detail = detail;
+    context.detailVerified = true;
     rememberVehicle(context.user, context.vehicle.id_vehiculo);
     monitor.renderStatus(context, detail);
     control.setContext(context);
     startSocket(context);
     loadHistory(context);
   } catch (error) {
-    if (selection !== context || context.signal.aborted) return;
+    if (selection !== context || context.signal.aborted || verificationEpoch !== context.verificationEpoch) return;
     if ([401, 403, 404].includes(error.status)) {
       onDenied(error.status);
       return;
     }
-    context.detail = null;
-    disconnectSocket();
+    context.detailVerified = false;
     const message = error.message || "No fue posible verificar el acceso a esta unidad.";
     monitor.renderStatus(context, null, message);
     control.setContext(context, message);
   } finally {
     context.request = null;
+    if (selection === context && verificationEpoch !== context.verificationEpoch && socket?.authenticated) {
+      queueMicrotask(reconcile);
+    }
   }
 }
 
@@ -333,7 +340,11 @@ for (const picker of pickers) {
 }
 
 startNavigation((nextRoute, section) => {
-  if (route === "control" && nextRoute !== route) control.interrupt();
+  if (route === "control" && nextRoute !== route) {
+    control.interrupt("Salida de la ruta de control.");
+    modalities.suspend("Salida de la ruta de control.");
+  }
+  if (nextRoute !== route) log("ruta", { previous: route, next: nextRoute });
   if (route === "administracion" && nextRoute !== route) {
     renderAdministration.clear();
   }

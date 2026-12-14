@@ -1,4 +1,4 @@
-import { bindVoicePanel } from "./voice/voice-panel.js";
+import { bindVoicePanel } from "./voice/voice-panel.js?v=control-movil-v1";
 // TWIN_VOICE_PANEL_V1
 
 import { bindSensorPanel } from "./sensors/sensor-panel.js";
@@ -9,7 +9,8 @@ import { getTwinMode } from "../twin-sync.js";
 export function bindModalityPanel(manager, {
   getVoiceContext = () => null,
   auxiliaryAvailable = () => getTwinMode() === "DEMO",
-  changeModality = () => {}
+  changeModality = () => {},
+  log = () => {}
 } = {}) {
   const get = id => document.getElementById(id);
 
@@ -25,6 +26,8 @@ export function bindModalityPanel(manager, {
   let loading = false;
   let selected = "manual";
   let generation = 0;
+  let visionState;
+  let resumeCamera = false;
 
   const sensorController = bindSensorPanel({
     manager,
@@ -37,8 +40,7 @@ export function bindModalityPanel(manager, {
     manager,
     getContext: getVoiceContext,
     isSelected: () =>
-      selected === "voice" &&
-      auxiliaryAvailable()
+      selected === "voice"
   });
 
   function renderSelection() {
@@ -47,17 +49,17 @@ export function bindModalityPanel(manager, {
 
     // TWIN_EXCLUSIVE_PANEL_V2
 
-    panel.hidden = selected !== "vision" || !available;
+    panel.hidden = selected !== "vision";
 
     sensorPanel.hidden =
-      selected !== "sensors" || !available;
+      selected !== "sensors";
 
-    sensors.disabled = !available;
+    sensors.disabled = !available && selected !== "sensors";
 
     voicePanel.hidden =
-      selected !== "voice" || !available;
+      selected !== "voice";
 
-    voice.disabled = !available;
+    voice.disabled = !available && selected !== "voice";
 
     voice.className = selected === "voice"
       ? "btn btn-warning"
@@ -77,7 +79,7 @@ export function bindModalityPanel(manager, {
       String(selected === "sensors")
     );
 
-    const auxiliary = selected !== "manual" && available;
+    const auxiliary = selected !== "manual";
     get("auxiliary-stop").hidden = !auxiliary;
     get("auxiliary-feedback").hidden = !auxiliary || demo;
 
@@ -103,7 +105,7 @@ export function bindModalityPanel(manager, {
       })
     );
 
-    vision.disabled = !available;
+    vision.disabled = !available && selected !== "vision";
 
     manual.className = selected === "manual"
       ? "btn btn-warning"
@@ -125,6 +127,7 @@ export function bindModalityPanel(manager, {
   }
 
   function renderVision(state) {
+    visionState = state;
     get("vision-hands").textContent = state.hand;
     get("vision-gesture").textContent = state.gesture + " · " + Math.round(state.confidence * 100) + "%";
 
@@ -162,6 +165,7 @@ export function bindModalityPanel(manager, {
 
   function selectManual(reason = "Joystick seleccionado") {
     generation++;
+    resumeCamera = false;
 
     selected = "manual";
 
@@ -189,7 +193,6 @@ export function bindModalityPanel(manager, {
   async function startVision() {
     if (
       selected !== "vision" ||
-      !auxiliaryAvailable() ||
       loading ||
       document.hidden
     ) return;
@@ -204,7 +207,7 @@ export function bindModalityPanel(manager, {
 
     try {
       const { createVisionController } = await import(
-        "./vision/vision-controller.js?v=vision-manos-v1"
+        "./vision/vision-controller.js?v=control-movil-v1"
       );
 
       if (
@@ -218,11 +221,13 @@ export function bindModalityPanel(manager, {
           video: get("vision-video"),
           canvas: get("vision-canvas"),
           manager,
-          onState: renderVision
+          onState: renderVision,
+          log
         });
       }
 
       controller.setConfidence(Number(get("vision-confidence").value));
+      controller.setDetection(Number(get("vision-detection").value));
       await controller.start();
 
     } catch (error) {
@@ -234,6 +239,7 @@ export function bindModalityPanel(manager, {
 
       if (controller) controller.publish();
       else get("vision-start").disabled = false;
+      resumeVisibleCamera();
     }
   }
 
@@ -253,6 +259,9 @@ export function bindModalityPanel(manager, {
     () => controller?.calibrate()
   );
   get("vision-confidence").addEventListener("change", event => controller?.setConfidence(Number(event.target.value)));
+  get("vision-detection").addEventListener("change", event => {
+    void controller?.setDetection(Number(event.target.value));
+  });
 
   get("vision-arm").addEventListener("click", () => {
     if (
@@ -270,45 +279,42 @@ export function bindModalityPanel(manager, {
 
   get("vision-close").addEventListener(
     "click",
-    () => controller?.close()
+    () => { resumeCamera = false; controller?.close(); }
   );
 
-  document.addEventListener(
-    "modality:interrupt",
-    event => {
-      // El permiso de cámara puede quitarle temporalmente el foco a la pestaña.
-      if (event.detail?.preserveSetup && selected === "vision" && loading) return;
-      selectManual(
-        event.detail?.reason || "Control interrumpido"
-      );
+  function suspend(reason, resume = false) {
+    if (resume && selected === "vision" && (visionState?.running || visionState?.starting || loading)) {
+      resumeCamera = true;
     }
-  );
+    generation++;
+    controller?.close();
+    sensorController.close(reason);
+    voiceController.close(reason);
+  }
 
+  function resumeVisibleCamera() {
+    if (!resumeCamera || document.hidden || loading || selected !== "vision") return;
+    resumeCamera = false;
+    void startVision();
+  }
+
+  document.addEventListener("modality:interrupt", event => {
+    const reason = event.detail?.reason || "Control interrumpido";
+    if (selected === "vision" && visionState?.armed) controller?.stop(reason);
+    if (selected === "voice") voiceController.interrupt(reason);
+  });
   document.addEventListener("twin:mode", () => {
-    selectManual("Cambio de modo");
+    suspend("Cambio de modo");
+    renderSelection();
   });
-
-  document.addEventListener("modality:availability", () => {
-    if (selected !== "manual" && !auxiliaryAvailable()) {
-      selectManual("Control auxiliar no disponible");
-    } else {
-      renderSelection();
-    }
-  });
-
+  document.addEventListener("modality:availability", renderSelection);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      selectManual("Pestana oculta");
-    }
+    if (document.hidden) suspend("Pestaña en segundo plano", true);
+    else resumeVisibleCamera();
   });
-
-  window.addEventListener("pagehide", () => {
-    selectManual("Pagina cerrada");
-  });
+  window.addEventListener("pagehide", () => suspend("Página suspendida", true));
+  window.addEventListener("pageshow", resumeVisibleCamera);
 
   renderSelection();
-
-  return {
-    close: selectManual
-  };
+  return { suspend };
 }

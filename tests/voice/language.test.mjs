@@ -60,7 +60,7 @@ test("Un reconocedor duplicado o abortado no vuelve a entregar una orden", () =>
 test("DETENER interrumpe una interpretación pendiente sin activación ni confirmación", async () => {
   let finish;
   let stops = 0;
-  const command = { mode: "local", stop() { stops++; return true; }, disarm() {} };
+  const command = { mode: "local", execute: assert.fail, stop() { stops++; return true; }, disarm() {} };
   const conversation = new Conversation({
     propose: () => new Promise(resolve => { finish = resolve; }), command,
     recognition: { pause() {}, resume() {}, stop() {} }, audio: { cancelSegment() {} },
@@ -72,6 +72,74 @@ test("DETENER interrumpe una interpretación pendiente sin activación ni confir
   assert.equal(stops, 1);
   finish({ proposal: { codigo: "AVANZAR" } });
   await pending;
-  assert.equal(conversation.proposal, null);
+  assert.equal(conversation.state, "ESCUCHANDO");
   conversation.end();
+});
+
+test("Voz REAL ejecuta finales autorizados con la palabra de activación y acepta órdenes consecutivas", async () => {
+  const calls = [];
+  let armed = false;
+  const command = {
+    mode: "remote",
+    disarm() { this.proposal = null; },
+    async execute() { calls.push(this.proposal.codigo); this.disarm(); return true; },
+    async stop() { calls.push("DETENER"); this.disarm(); return true; }
+  };
+  const conversation = new Conversation({
+    command, canMove: () => armed, recognition: { stop() {} }, audio: { cancelSegment() {} },
+    chat() {}, show() {}, fault: assert.fail,
+    propose({text}) {
+      try { command.proposal = localProposal(text, catalog); return {proposal: command.proposal}; }
+      catch (error) { return {message: error.message}; }
+    }
+  });
+  conversation.start("Excavadora", true);
+  const quality = { final: true, confidence: 0.92 };
+  await conversation.receive("Excavadora avanza", quality);
+  armed = true;
+  await conversation.receive("avanza", quality);
+  await conversation.receive("Excavadora avanza", { ...quality, final: false });
+  await conversation.receive("Excavadora avanza", { ...quality, confidence: 0.35 });
+  await conversation.receive("Excavadora no avances", quality);
+  await conversation.receive("Excavadora avanza y retrocede", quality);
+  assert.deepEqual(calls, []);
+  assert.equal(await conversation.receive("Excavadora avanza", quality), true);
+  assert.equal(await conversation.receive("Excavadora retrocede", quality), true);
+  await conversation.receive("Alto");
+  assert.deepEqual(calls, ["AVANZAR", "RETROCEDER", "DETENER"]);
+  conversation.end();
+});
+
+test("Voz no ejecuta una interpretación caducada, paralela o invalidada al reconectar", async () => {
+  let finish, clock = 0, proposals = 0;
+  const command = { mode: "remote", execute: assert.fail, disarm() { this.proposal = null; } };
+  const conversation = new Conversation({
+    now: () => clock, command, recognition: { stop() {} }, audio: { cancelSegment() {} },
+    chat() {}, show() {}, fault: assert.fail,
+    propose() { proposals++; return new Promise(resolve => { finish = resolve; }); }
+  });
+  conversation.start("Excavadora", true);
+  const quality = { confidence: 0.9 };
+  const old = conversation.receive("Excavadora avanza", quality);
+  await conversation.receive("Excavadora avanza", quality);
+  assert.equal(proposals, 1);
+  clock = 5100;
+  command.proposal = localProposal("avanza", catalog);
+  finish({proposal: command.proposal});
+  await old;
+  const incoming = conversation.receive("Excavadora retrocede", quality);
+  conversation.cancel("WSS interrumpido");
+  command.proposal = localProposal("retrocede", catalog);
+  finish({proposal: command.proposal});
+  await incoming;
+  conversation.end();
+});
+
+test("El respaldo de voz REAL exige una acción verificable y nunca amplía el pulso", async () => {
+  const input = { remote: true, text: "Desplaza el vehículo al frente con cuidado" };
+  const answer = { valido: true, transcripcion: input.text, codigo: "AVANZAR", duracion_ms: 1000 };
+  assert.equal((await resolveVoiceInstruction(input, catalog, () => answer)).duracion_ms, 500);
+  await assert.rejects(resolveVoiceInstruction(input, catalog, () => ({...answer, codigo: "RETROCEDER"})), /no coincide/);
+  await assert.rejects(resolveVoiceInstruction({remote: true, text: "Sigue con eso"}, catalog, assert.fail), /inequívoca/);
+  await assert.rejects(resolveVoiceInstruction({remote: true, text: "Rota al contrario de derecha lentamente"}, catalog, assert.fail), /inequívoca/);
 });

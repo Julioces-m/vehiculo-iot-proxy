@@ -1,6 +1,6 @@
 ﻿import {
   createVoiceController
-} from "./voice-controller.js";
+} from "./voice-controller.js?v=control-movil-v1";
 
 export function bindVoicePanel({
   manager,
@@ -17,9 +17,7 @@ export function bindVoicePanel({
     ACTIVADO: "Te escucho",
     CAPTURANDO: "Capturando instruccion",
     INTERPRETANDO: "Interpretando con IA",
-    ESPERANDO_CONFIRMACION: "Esperando confirmacion",
-    CONFIRMADO: "Movimiento confirmado",
-    RESPONDIENDO: "Procesando respuesta",
+    EJECUTANDO: "Ejecutando y esperando ACK",
     CANCELADO: "Cancelado",
     ERROR: "Error",
     DETENER: "Deteniendo"
@@ -57,15 +55,11 @@ export function bindVoicePanel({
           ? "Movimiento activo"
           : "DETENER";
 
-    get("voice-confirm").disabled =
-      state.state !== "ESPERANDO_CONFIRMACION" ||
-      !state.proposal;
-
     get("voice-cancel").disabled =
       !state.enabled;
 
     get("voice-capture").hidden =
-      !state.enabled || state.continuous;
+      !state.enabled || state.continuous || manager.isReal();
 
     get("voice-capture").disabled =
       state.state !== "ACTIVADO";
@@ -133,15 +127,11 @@ export function bindVoicePanel({
       void ensureController().start({
         micConsent: get("voice-mic-consent").checked,
         browserConsent: get("voice-browser-consent").checked
-      });
+      }).catch(error => close(error.message));
     } catch (error) {
       close(error.message);
       get("voice-message").textContent = error.message;
     }
-  });
-
-  get("voice-confirm").addEventListener("click", () => {
-    if (isSelected()) void controller?.confirm();
   });
 
   get("voice-cancel").addEventListener("click", () => {
@@ -172,8 +162,8 @@ export function bindVoicePanel({
   }
 
   window.addEventListener("offline", () => {
-    if (isSelected()) close("Conexion perdida");
+    if (isSelected()) controller?.interrupt("Conexión perdida");
   });
 
-  return { close };
+  return { close, interrupt: reason => controller?.interrupt(reason) };
 }

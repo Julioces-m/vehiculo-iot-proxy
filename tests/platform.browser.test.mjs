@@ -187,13 +187,16 @@ async function staticServer(t) {
     if (pathname === "/assets/vendor/mediapipe/vision_bundle.mjs") {
       response.writeHead(200, { "Content-Type": "text/javascript" }).end(`
         export const FilesetResolver = { forVisionTasks: async () => ({}) };
-        export const HandLandmarker = { createFromOptions: async () => {
+        export const HandLandmarker = { createFromOptions: async (_, {baseOptions: {delegate}}) => {
           mock.visionModels = (mock.visionModels ?? 0) + 1;
           return {
             detectForVideo: video => {
               if (video.readyState < 2 || !video.videoWidth) throw new Error("Video sin fotogramas");
+              if (delegate === "GPU" && mock.visionFailGPU) throw new Error("GPU de prueba interrumpida");
               mock.visionFrames = (mock.visionFrames ?? 0) + 1;
-              return {landmarks: []};
+              return mock.visionLandmarks
+                ? {landmarks: [mock.visionLandmarks], handedness: [[{categoryName: "Right", score: 0.98}]]}
+                : {landmarks: []};
             },
             close: () => { mock.visionClosed = (mock.visionClosed ?? 0) + 1; }
           };
@@ -312,6 +315,7 @@ async function armControl(page) {
   await page.wait(
     "document.hasFocus() && !document.hidden"
   );
+  await page.js("window.dispatchEvent(new Event('focus'))");
 
   await changeMode(page, "REAL");
 
@@ -360,7 +364,7 @@ async function login(page, admin = false) {
   await page.wait("!document.querySelector('#control-vehicle').disabled");
 }
 
-test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 }, async t => {
+test("Plataforma en navegador con REST y WebSocket simulados", { timeout: process.env.IOT_SOAK ? 395000 : 90000 }, async t => {
   assert.ok(browserBinary, "Configura IOT_BROWSER con la ruta a Edge o Chromium.");
   const folder = await mkdtemp(join(tmpdir(), "vehiculo-iot-capturas-"));
   const url = await staticServer(t);
@@ -569,15 +573,111 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
       document.querySelector("#vision-start").click();
       document.querySelector("#vision-start").click();
     })()`);
-    await wait("document.querySelector('#vision-state').textContent === 'Cámara lista' && mock.visionFrames > 2");
+    try {
+      await wait("document.querySelector('#vision-state').textContent.includes('Modelo listo') && mock.visionFrames > 2");
+    } catch (error) {
+      const state = await js(`[...["vision-state", "vision-feedback", "vision-diagnostics"].map(id =>
+        document.getElementById(id).textContent), mock.visionFrames, mock.visionModels, mock.visionStreams]`);
+      throw new Error("Arranque de cámara: " + JSON.stringify(state), { cause: error });
+    }
     assert.equal(await js("mock.visionStreams"), 1);
     assert.equal(await js("mock.visionModels"), 1);
     assert.equal(await js("Boolean(document.querySelector('#vision-group'))"), false);
-    await js("document.querySelector('#modality-manual').click()");
+    await js("mock.visionFailGPU = true");
+    await wait("mock.visionModels === 2 && document.querySelector('#vision-diagnostics').textContent.includes('CPU')");
+    assert.equal(await js("mock.visionStreams"), 1);
     assert.equal(await js("mock.visionClosed"), 1);
+    await js("mock.visionFailGPU = false");
+    await js("document.querySelector('#modality-manual').click()");
+    assert.equal(await js("mock.visionClosed"), 2);
     assert.equal(await js("mock.visionStopped"), 1);
     assert.equal(await js(movements), before);
     await js("delete navigator.mediaDevices.getUserMedia");
+  });
+
+  if (process.env.IOT_SOAK) await t.test("Cinco minutos de DEMO móvil con cámara, gestos y reconexiones", { timeout: 320000 }, async () => {
+    await page.viewport(390, 844, true);
+    const before = await js(movements);
+    const started = performance.now();
+    await js(`(() => {
+      window.soak = { commands: [], streams: 0, stopped: 0 };
+      const hand = (palm, landscape = false) => {
+        const points = Array.from({length: 21}, () => ({x: .5, y: .7, z: 0}));
+        for (let i = 0; i < 4; i++) {
+          const x = .4 + .06*i, a = 5 + 4*i, extended = i === 0 || palm;
+          points[a] = {x,y:.56}; points[a+1] = {x,y:.48};
+          points[a+2] = {x,y: extended ? .4 : .53}; points[a+3] = {x,y: extended ? .32 : .59};
+        }
+        points[4] = {x:.44,y:.56};
+        return landscape ? points.map(({x,y,z}) => ({x: y, y: 1 - x, z})) : points;
+      };
+      soak.hand = hand;
+      document.addEventListener("twin:command", event => {
+        soak.commands.push(event.detail);
+        event.preventDefault();
+      });
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        value: async () => {
+          soak.streams++;
+          const canvas = document.createElement("canvas");
+          canvas.width = 480; canvas.height = 640;
+          const context = canvas.getContext("2d");
+          const stream = canvas.captureStream(24);
+          const [track] = stream.getVideoTracks();
+          let ticks = 0;
+          const timer = setInterval(() => {
+            context.fillStyle = ticks++ % 2 ? "navy" : "orange";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+          }, 42);
+          soak.rotate = () => { canvas.width = 640; canvas.height = 480; };
+          const finish = track.stop.bind(track);
+          track.stop = () => { clearInterval(timer); soak.stopped++; finish(); };
+          return stream;
+        }
+      });
+      document.querySelector("#modality-vision").click();
+      document.querySelector("#vision-start").click();
+    })()`);
+    await wait("document.querySelector('#vision-state').textContent.includes('Modelo listo')");
+    const initialPage = await js("performance.timeOrigin");
+    for (let i = 0; i < 3; i++) {
+      await delay(60000);
+      assert.equal(await js("document.querySelector('#vision-hands').textContent"), "Sin mano");
+      assert.equal(await js("soak.streams"), 1);
+    }
+    for (let index = 0; index < 20; index++) {
+      const landscape = index >= 10;
+      if (index === 10) {
+        await page.viewport(844, 390, true);
+        await js("soak.rotate()");
+      }
+      await js(`mock.visionLandmarks = soak.hand(true, ${landscape})`);
+      await delay(560);
+      const arm = "document.querySelector('#vision-arm')";
+      await js(arm + ".click()");
+      const pressed = await js("document.querySelector('#vision-armed').textContent.includes('Habilitado')");
+      assert.equal(pressed, true);
+      const previous = await js("soak.commands.filter(command => command.code === 1).length");
+      await js(`mock.visionLandmarks = soak.hand(false, ${landscape})`);
+      await wait("soak.commands.filter(command => command.code === 1).length > " + previous);
+      if (index % 5 === 0) {
+        await js("mock.sockets.find(socket => socket.readyState === 1)?.close(1006); window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))");
+        await wait(openSockets + " === 1");
+      } else {
+        await js("mock.visionLandmarks = null");
+        await delay(620);
+      }
+    }
+    const remaining = 300000 - (performance.now() - started);
+    if (remaining > 0) await delay(remaining);
+    assert.equal(await js("performance.timeOrigin"), initialPage);
+    assert.equal(await js(currentView), "control");
+    assert.equal(await js(movements), before);
+    assert.equal(await js("soak.streams"), 1);
+    await js("document.querySelector('#modality-manual').click(); delete navigator.mediaDevices.getUserMedia");
+    assert.equal(await js("soak.stopped"), 1);
+    await page.viewport(1365, 1000);
   });
 
   await t.test("Recarga, cancelación de consultas anteriores y revocación del vehículo", async () => {
@@ -618,7 +718,7 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await wait("!document.querySelector('#refresh-monitor').disabled");
     await js("mock.status['/api/v1/vehiculos/1'] = 503; document.querySelector('#refresh-monitor').click()");
     await wait("document.querySelector('#monitor-sync').textContent.includes('503')");
-    assert.equal(await js(openSockets), 0);
+    assert.equal(await js(openSockets), 1);
     assert.equal(await js("document.querySelector('#api-indicator b').textContent"), "Disponible");
 
     await navigate("#/administracion");
@@ -954,7 +1054,9 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await js("clearInterval(window.sensorSamples)");
     await wait("document.querySelector('#sensor-hold').getAttribute('aria-pressed') === 'false'");
     await js(`mock.emit({tipo_evento: "dispositivo_desconectado", vehiculo_id: 1, conectado: false})`);
-    await wait("document.querySelector('#modality-sensors').disabled");
+    await wait("document.querySelector('#real-arm-status').dataset.state === 'BLOQUEADO'");
+    assert.equal(await js("document.querySelector('#sensors-panel').hidden"), false);
+    await js("document.querySelector('#modality-manual').click()");
     assert.equal(await js("document.querySelector('.twin-arm-panel button').textContent"), "ARMAR CONTROL REAL");
   });
 
@@ -984,6 +1086,18 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     assert.equal(await js(movements), before + 1);
     assert.equal(await js("mock.calls.filter(call => call.path.endsWith('/movimiento')).at(-1).body.comando"), 11);
     assert.equal(await js(openSockets), 1);
+  });
+
+  await t.test("Un diálogo que roba brevemente el foco conserva selección y armado REAL en reposo", async () => {
+    await js("document.querySelector('#modality-vision').click()");
+    await armControl(page);
+    const before = await js(movements);
+    await js("window.dispatchEvent(new Event('blur'))");
+    assert.equal(await js("document.querySelector('#vision-panel').hidden"), false);
+    assert.equal(await js("document.querySelector('#real-arm-status').dataset.state"), "BLOQUEADO");
+    await js("window.dispatchEvent(new Event('focus'))");
+    assert.equal(await js("document.querySelector('#real-arm-status').dataset.state"), "ARMADO");
+    assert.equal(await js(movements), before);
   });
 
   console.log("Capturas con servicios de prueba: " + folder);

@@ -1,10 +1,9 @@
 ﻿import { AudioManager } from "./audio-manager.js";
-import { WakeWordManager } from "./wake-word-manager.js";
-import { AssistantSpeech } from "./speech-synthesis.js";
-import { Conversation, CONVERSATION } from "./conversation.js";
-import { TwinVoiceCommand } from "./twin-voice-command.js";
+import { WakeWordManager } from "./wake-word-manager.js?v=control-movil-v1";
+import { Conversation, CONVERSATION } from "./conversation.js?v=control-movil-v1";
+import { TwinVoiceCommand } from "./twin-voice-command.js?v=control-movil-v1";
 import { interpret } from "./ai-client.js";
-import { localProposal, resolveVoiceInstruction } from "./config.js";
+import { resolveVoiceInstruction } from "./config.js?v=control-movil-v1";
 
 const AI_URL =
   "https://52.202.106.94/practica-5-3-ai";
@@ -70,8 +69,6 @@ export function createVoiceController({
     publish();
   }
 
-  const speech = new AssistantSpeech();
-
   const audio = new AudioManager({
     canvas,
 
@@ -106,11 +103,11 @@ export function createVoiceController({
   });
 
   const recognition = new WakeWordManager({
-    final(text) {
+    final(text, quality) {
       if (allowed()) {
         transcript = text;
         publish();
-        void conversation.receive(text);
+        void conversation.receive(text, quality).catch(() => close("Error del asistente de voz."));
       }
     },
 
@@ -133,7 +130,8 @@ export function createVoiceController({
 
       if (allowed()) {
         conversation.start("Excavadora", false);
-        message = reason + " - Utiliza captura manual";
+        message = manager.isReal() ? reason + " · REAL requiere reconocimiento continuo."
+          : reason + " · Captura manual disponible.";
         publish();
       }
     }
@@ -157,7 +155,10 @@ export function createVoiceController({
 
     await command.interpret(async signal => {
       try {
-        return await resolveVoiceInstruction(input, catalog, async () => {
+        if (input.remote && (!input.text || !manager.canMoveReal())) {
+          throw new Error("Se requiere reconocimiento continuo y armado REAL.");
+        }
+        return await resolveVoiceInstruction(input, input.remote ? authorizedCatalog() : catalog, async () => {
           const context = getContext();
 
           if (!context) {
@@ -187,7 +188,7 @@ export function createVoiceController({
             provider,
             vehicle: context.vehicle,
             company: context.company
-          }, token, input, signal);
+          }, token, input, input.remote ? AbortSignal.any([signal, AbortSignal.timeout(4700)]) : signal);
 
           signal.throwIfAborted();
 
@@ -231,23 +232,8 @@ export function createVoiceController({
       publish();
     },
 
-    speech: {
-      speak: text => speech.speak(text, settings),
-      cancel: () => speech.cancel()
-    },
-
-    canSuggest(text) {
-      try {
-        localProposal(text, authorizedCatalog());
-        return true;
-      } catch {
-        return false;
-      }
-    },
-
-    fault: reason => close(reason),
-
-    confirmationMs: 10000
+    canMove: () => manager.canMoveReal(),
+    fault: reason => close(reason)
   });
 
   async function start({
@@ -336,7 +322,7 @@ export function createVoiceController({
         recognition.start(mode, track);
         message = "Di: Excavadora, avanza";
       } else {
-        message = "Captura manual disponible";
+        message = manager.isReal() ? "REAL requiere reconocimiento continuo." : "Captura manual disponible";
       }
 
     } catch (error) {
@@ -356,9 +342,11 @@ export function createVoiceController({
     close,
     publish,
 
-    confirm() {
-      if (allowed()) {
-        return conversation.confirm();
+    interrupt(reason) {
+      if (starting) close(reason);
+      else if (conversation.enabled) {
+        conversation.cancel(reason);
+        recognition.restart();
       }
     },
 
