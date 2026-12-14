@@ -43,9 +43,13 @@
 
 .twin-arm-panel {
     width: 100%;
-    padding: 14px;
+    padding: 8px 12px;
     margin: 12px 0;
-    text-align: center;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     border: 1px solid #a47700;
     border-radius: 12px;
     background: #29251a;
@@ -54,11 +58,10 @@
 .twin-arm-panel p {
     color: #ffda75;
     font-weight: 600;
-    margin-bottom: 10px;
+    margin: 0;
 }
 
 .twin-arm-panel button {
-    width: 100%;
     font-weight: 700;
 }
 

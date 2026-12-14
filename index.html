@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon/favicon.svg">
   <link rel="stylesheet" href="./assets/css/bootstrap.min.css">
   <link rel="stylesheet" href="./assets/css/styles.css">
-  <link rel="stylesheet" href="./assets/css/twin.css">
+  <link rel="stylesheet" href="./assets/css/twin.css?v=vision-manos-v1">
   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
   <link rel="stylesheet" href="./assets/css/modalities.css">
 </head>
@@ -201,22 +201,10 @@
               </div>
 
               <div>
-                <label for="vision-group">Grupo de comandos</label>
-                <select id="vision-group" class="form-select">
-                  <option value="drive">Desplazamiento</option>
-                  <option value="arm">Brazo y pala</option>
-                  <option value="auxiliary">Luz y sonido</option>
-                </select>
-                <label for="vision-confidence">Confianza mínima del gesto</label>
-                <select id="vision-confidence" class="form-select">
-                  <option value="0.76">76 %</option>
-                  <option value="0.8" selected>80 %</option>
-                  <option value="0.86">86 %</option>
-                </select>
                 <dl class="vision-readout">
                   <div>
-                    <dt>Manos detectadas</dt>
-                    <dd id="vision-hands">0</dd>
+                    <dt>Mano detectada</dt>
+                    <dd id="vision-hands">Sin mano</dd>
                   </div>
                   <div>
                     <dt>Gesto y confianza estimada</dt>
@@ -224,7 +212,7 @@
                   </div>
 
                   <div>
-                    <dt>Calibracion</dt>
+                    <dt>Calibración</dt>
                     <dd id="vision-calibration">Pendiente</dd>
                   </div>
 
@@ -234,29 +222,48 @@
                   </div>
 
                   <div>
-                    <dt>Estado</dt>
-                    <dd id="vision-state" role="status">
-                      DESARMADO
-                    </dd>
+                    <dt>Cámara</dt>
+                    <dd id="vision-state" role="status">Cámara apagada</dd>
+                  </div>
+                  <div>
+                    <dt>Control por gestos</dt>
+                    <dd id="vision-armed">Deshabilitado</dd>
+                  </div>
+                  <div>
+                    <dt>Movimiento solicitado</dt>
+                    <dd id="vision-movement">En pausa</dd>
                   </div>
                 </dl>
+                <p id="vision-feedback" class="microcopy" role="status"></p>
               </div>
 
             </div>
 
             <details>
               <summary>Guía de gestos</summary>
-              <p>Muestra una sola mano completa. Abre la palma con el pulgar separado para
-                calibrar, volver a neutro o detener. Cierra el puño para detener.</p>
+              <p>Muestra la mano completa. Abre la palma de cualquiera de las manos para calibrar o volver a neutro.</p>
               <table class="table table-sm">
-                <thead><tr><th>Dedos extendidos</th><th>Desplazamiento</th><th>Brazo y pala</th><th>Auxiliares</th></tr></thead>
+                <thead><tr><th>Gesto</th><th>Mano derecha</th><th>Mano izquierda</th></tr></thead>
                 <tbody>
-                  <tr><td>Índice</td><td>Avanzar</td><td>Subir brazo</td><td>Luz</td></tr>
-                  <tr><td>Índice y medio</td><td>Retroceder</td><td>Bajar brazo</td><td>Sonido</td></tr>
-                  <tr><td>Índice, medio y anular</td><td>Izquierda</td><td>Abrir pala</td><td>Detener</td></tr>
-                  <tr><td>Cuatro dedos, pulgar plegado</td><td>Derecha</td><td>Cerrar pala</td><td>Detener</td></tr>
+                  <tr><td><span aria-hidden="true">☝</span> Índice</td><td>Avanzar</td><td>Subir brazo</td></tr>
+                  <tr><td><span aria-hidden="true">✌</span> Índice y medio en V</td><td>Retroceder</td><td>Bajar brazo</td></tr>
+                  <tr><td>Pulgar e índice en L</td><td>Girar a la izquierda</td><td>Abrir pala</td></tr>
+                  <tr><td><span aria-hidden="true">🤘</span> Índice y meñique</td><td>Girar a la derecha</td><td>Cerrar pala</td></tr>
+                  <tr><td><span aria-hidden="true">👍</span> Pulgar arriba</td><td>Luz</td><td>Sonido</td></tr>
+                  <tr><td><span aria-hidden="true">✋</span> Palma abierta</td><td>Neutro / Detener</td><td>Neutro / Detener</td></tr>
+                  <tr><td><span aria-hidden="true">✊</span> Puño cerrado</td><td>Detener</td><td>Detener</td></tr>
                 </tbody>
               </table>
+            </details>
+            <details>
+              <summary>Diagnóstico de cámara</summary>
+              <label for="vision-confidence">Confianza mínima del gesto</label>
+              <select id="vision-confidence" class="form-select">
+                <option value="0.76">76 %</option>
+                <option value="0.8" selected>80 %</option>
+                <option value="0.86">86 %</option>
+              </select>
+              <pre id="vision-diagnostics"></pre>
             </details>
 
           </section>
@@ -813,7 +820,7 @@
     </footer>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-  <script type="module" src="./assets/js/main.js"></script>
+  <script type="module" src="./assets/js/main.js?v=vision-manos-v1"></script>
   <script type="module" src="./assets/js/twin-viewer.js"></script>
 </body>
 </html>

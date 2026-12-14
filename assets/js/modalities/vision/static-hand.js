@@ -1,42 +1,87 @@
-import { analyzeHandGeometry, distance3D, validateLandmarks } from "./hand-geometry.js";
+import { analyzeHandGeometry, angleDegrees, distance3D, validateLandmarks } from "./hand-geometry.js";
+import { SIDES, HAND_NAMES } from "./hand-observation.js";
 
-export const HAND_COMMANDS = Object.freeze({
-  drive: [1, 2, 3, 4],
-  arm: [5, 6, 7, 8],
-  auxiliary: [9, 10]
+const POSES = Object.freeze({
+  index: { label: "Índice", Right: 1, Left: 5 },
+  victory: { label: "V", Right: 2, Left: 6 },
+  ell: { label: "L", Right: 3, Left: 7 },
+  horns: { label: "Índice y meñique", Right: 4, Left: 8 },
+  thumb: { label: "Pulgar arriba", Right: 9, Left: 10 }
 });
 
-const FINGER_PATTERNS = ["1000", "1100", "1110", "1111"];
-const INVALID = Object.freeze({ label: "Seguimiento incierto", confidence: 0 });
+const INVALID = Object.freeze({ label: "Gesto incierto", confidence: 0 });
+const NEUTRAL = Object.freeze({ label: "Palma abierta", confidence: 1, neutral: true });
+const FIST = Object.freeze({ label: "Puño cerrado", confidence: 1, fist: true });
 
-export function classifyStaticHand(points, aspect, previous = null, {
-  border = 0.015, thumbOpen = 0.59, thumbClosed = 0.43
-} = {}) {
+export function classifyStaticHand(points, aspect, previous = null) {
   if (!validateLandmarks(points) || !Number.isFinite(aspect) || aspect <= 0 ||
-      points.some(({ x, y }) => x <= border || x >= 1 - border || y <= border || y >= 1 - border)) {
-    return INVALID;
-  }
-  // MediaPipe expresa Z en unidades del ancho. La reflexión del visor no cambia ángulos.
+      points.some(({ x, y }) => x <= 0.015 || x >= 0.985 || y <= 0.015 || y >= 0.985)) return INVALID;
+
+  // MediaPipe expresa Z en unidades del ancho. Los puntos de entrada no están reflejados.
   const corrected = points.map(({ x, y, z = 0 }) => ({ x: x * aspect, y, z: z * aspect }));
   const geometry = analyzeHandGeometry(corrected, {
     extendedAngle: previous ? 150 : 156,
     curledAngle: previous ? 139 : 132
   });
-  if (!geometry.valid || geometry.palmScale < 0.045) return INVALID;
+  const scale = geometry.palmScale;
+  if (!geometry.valid || scale < 0.045) return INVALID;
   const fingers = Object.values(geometry.fingers);
-  const pattern = fingers.map(finger => finger.state === "extended" ? "1" : finger.state === "curled" ? "0" : "?").join("");
-  if (pattern === "0000") return { stop: true, label: "Puño cerrado", confidence: 1 };
-  const thumb = distance3D(corrected[4], corrected[5]) / geometry.palmScale;
-  if (pattern === "1111" && thumb >= thumbOpen) {
-    return { stop: true, neutral: true, label: "Palma abierta", confidence: 1 };
+  const pattern = fingers.map(({state}) => state === "extended" ? "1" : state === "curled" ? "0" : "?").join("");
+  if (pattern === "1111") return NEUTRAL;
+
+  const thumbReach = distance3D(corrected[4], corrected[5]) / scale;
+  const thumbTucked = thumbReach <= (previous === "index" ? 0.52 : 0.47);
+  const thumbExtended = thumbReach >= (previous === "ell" || previous === "thumb" ? 0.55 : 0.62) &&
+    geometry.thumb.angle >= 145 && geometry.thumb.distalAngle >= 150;
+  const thumbAxis = {
+    x: corrected[4].x - corrected[2].x,
+    y: corrected[4].y - corrected[2].y,
+    z: corrected[4].z - corrected[2].z
+  };
+  const raisedThumb = -thumbAxis.y >= 0.20 * scale &&
+    -thumbAxis.y >= 0.55 * Math.hypot(thumbAxis.x, thumbAxis.y, thumbAxis.z);
+  const indexAxis = {
+    x: corrected[8].x - corrected[5].x,
+    y: corrected[8].y - corrected[5].y,
+    z: corrected[8].z - corrected[5].z
+  };
+  const spread = angleDegrees(thumbAxis, { x: 0, y: 0, z: 0 }, indexAxis);
+  const indexGap = other => distance3D(corrected[8], corrected[other]) / scale;
+
+  let pose;
+  if (pattern === "0000" && thumbExtended && raisedThumb) pose = "thumb";
+  else if (pattern === "0000" && !thumbExtended) return FIST;
+  if (pattern === "1000" && thumbTucked) pose = "index";
+  if (pattern === "1000" && thumbExtended && spread !== null && spread >= 42 && spread <= 135) pose = "ell";
+  if (pattern === "1100" && indexGap(12) >= (previous === "victory" ? 0.15 : 0.19)) pose = "victory";
+  if (pattern === "1001" && indexGap(20) >= 0.29) pose = "horns";
+  if (previous && pose !== previous) return classifyStaticHand(points, aspect);
+  if (!pose) return INVALID;
+
+  const jointConfidence = Math.min(...fingers.map(finger => finger.state === "extended"
+    ? Math.min(finger.angle, finger.distalAngle) / 180 : (180 - finger.angle) / 58));
+  const thumbConfidence = ["ell", "thumb"].includes(pose)
+    ? Math.min(geometry.thumb.angle, geometry.thumb.distalAngle) / 180 : 1;
+  return { pose, label: POSES[pose].label, confidence: Math.min(1, jointConfidence, thumbConfidence) };
+}
+
+export function resolveHandGestures(detections) {
+  if (!detections.length) return { ...INVALID, hand: "Sin mano" };
+  const fist = detections.find(({ gesture }) => gesture.fist);
+  const hand = HAND_NAMES[fist?.side] ?? detections.map(row => HAND_NAMES[row.side] ?? "incierta").join(" y ");
+  if (fist) return { ...fist.gesture, hand, code: 11 };
+
+  const sides = new Set(detections.map(row => row.side));
+  if ([...sides].some(side => !SIDES.includes(side)) || sides.size !== detections.length) {
+    return { ...INVALID, hand, label: "Lateralidad incierta" };
   }
-  const count = FINGER_PATTERNS.indexOf(pattern) + 1;
-  if (!count || (count === 4 && thumb > thumbClosed)) return INVALID;
-  if (previous && count !== previous) return classifyStaticHand(points, aspect, null, { border, thumbOpen, thumbClosed });
-  const confidence = Math.min(...fingers.map(finger => finger.state === "extended"
-    ? Math.min(finger.angle, finger.distalAngle) / 180
-    : (180 - finger.angle) / 65));
-  return { count, label: count === 1 ? "Un dedo" : count + " dedos", confidence: Math.min(1, confidence) };
+  const requests = detections.filter(row => row.gesture.pose);
+  if (requests.length > 1) return { ...INVALID, hand, label: "Órdenes simultáneas" };
+  if (detections.some(row => !row.gesture.pose && !row.gesture.neutral)) return { ...INVALID, hand };
+  if (!requests.length) return { ...NEUTRAL, hand, code: 11 };
+  const [{gesture, side, handednessScore}] = requests;
+  return { ...gesture, hand: HAND_NAMES[side], code: POSES[gesture.pose][side],
+    confidence: Math.min(gesture.confidence, handednessScore ?? 0) };
 }
 
 export function smoothLandmarks(previous, points, alpha = 0.55) {

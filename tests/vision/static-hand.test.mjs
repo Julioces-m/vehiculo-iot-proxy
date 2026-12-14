@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyStaticHand, HAND_COMMANDS } from "../../assets/js/modalities/vision/static-hand.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { classifyStaticHand, resolveHandGestures } from "../../assets/js/modalities/vision/static-hand.js";
+import { normalizeHandedness } from "../../assets/js/modalities/vision/hand-observation.js";
 import { createVisionController } from "../../assets/js/modalities/vision/vision-controller.js";
 import { CameraController } from "../../assets/js/modalities/vision/camera.js";
 
-function hand(extended, openThumb = false) {
+function hand(extended, thumb) {
   const points = Array.from({length: 21}, () => ({x: 0.5, y: 0.7, z: 0}));
   for (let finger = 0; finger < 4; finger++) {
     const x = 0.40 + 0.06 * finger;
@@ -14,97 +16,206 @@ function hand(extended, openThumb = false) {
     points[base + 2] = {x, y: extended.includes(finger) ? 0.40 : 0.53};
     points[base + 3] = {x, y: extended.includes(finger) ? 0.32 : 0.59};
   }
-  points[4] = openThumb ? {x: 0.25, y: 0.50} : {x: 0.44, y: 0.56};
+  if (thumb === "side") {
+    points.splice(1, 4, {x:.42,y:.63}, {x:.35,y:.60}, {x:.28,y:.57}, {x:.20,y:.54});
+  } else if (thumb === "up") {
+    points.splice(1, 4, {x:.33,y:.62}, {x:.32,y:.52}, {x:.31,y:.43}, {x:.30,y:.32});
+  } else {
+    points[4] = {x: 0.44, y: 0.56};
+  }
   return points;
 }
 
-test("Un gesto estático identifica los diez comandos con cualquiera de las manos", () => {
-  const groups = Object.values(HAND_COMMANDS);
+const row = (side, points, aspect = 1) => ({
+  side, handednessScore: 0.98, gesture: classifyStaticHand(points, aspect)
+});
+
+test("Los 11 comandos quedan disponibles por gesto y mano, con reflejo y rotación moderada", () => {
+  const poses = [hand([0]), hand([0, 1]), hand([0], "side"), hand([0, 3]), hand([], "up")];
   const codes = new Set();
-  for (let count = 1; count <= 4; count++) {
-    const points = hand(Array.from({length: count}, (_, i) => i));
-    const rotated = points.map(p => ({...p, x: 0.5 + (p.y - 0.5) * 0.7, y: 0.5 - (p.x - 0.5) * 0.7}));
-    for (const shape of [points, points.map(p => ({...p, x: 1 - p.x})), rotated]) {
-      assert.equal(classifyStaticHand(shape, 4 / 3).count, count);
-    }
-    groups.flatMap(group => group[count - 1] ?? []).forEach(code => codes.add(code));
+  for (const [index, points] of poses.entries()) {
+    const right = resolveHandGestures([row("Right", points)]);
+    const mirrored = points.map(p => ({...p, x: 1 - p.x}));
+    const left = resolveHandGestures([row("Left", mirrored)]);
+    assert.equal(right.code, [1, 2, 3, 4, 9][index]);
+    assert.equal(left.code, [5, 6, 7, 8, 10][index]);
+    [right.code, left.code].forEach(code => codes.add(code));
+    const angle = Math.PI / 12;
+    const rotated = mirrored.map(({x, y, z}) => ({
+      x: 0.5 + 0.75 * ((x - 0.5) * Math.cos(angle) - (y - 0.5) * Math.sin(angle)),
+      y: 0.5 + 0.75 * ((x - 0.5) * Math.sin(angle) + (y - 0.5) * Math.cos(angle)), z
+    }));
+    assert.equal(resolveHandGestures([row("Left", rotated)]).code, left.code);
   }
-  assert.equal(codes.size, 10);
-  assert.equal(classifyStaticHand(hand([]), 1).stop, true);
-  assert.equal(classifyStaticHand(hand([0, 1, 2, 3], true), 1).neutral, true);
-  assert.equal(classifyStaticHand(hand([0, 2]), 1).count, undefined);
-  assert.equal(classifyStaticHand(hand([0]).slice(1), 1).count, undefined);
+  codes.add(resolveHandGestures([row("Right", hand([]))]).code);
+  assert.equal(codes.size, 11);
+  assert.equal(normalizeHandedness({categoryName: "Right", score: 0.9}), "Right");
+  assert.equal(normalizeHandedness({categoryName: "Right", score: 0.9}, {mirroredInput: true}), "Left");
+});
+
+test("Rechaza lateralidad dudosa, gestos parciales y conflictos; el puño tiene prioridad", () => {
+  const index = row("Right", hand([0]));
+  const left = row("Left", hand([0, 1]));
+  const fist = row("Unknown", hand([]));
+  const neutral = row("Left", hand([0, 1, 2, 3]));
+  assert.equal(resolveHandGestures([index, left]).label, "Órdenes simultáneas");
+  assert.equal(resolveHandGestures([index, left, fist]).code, 11);
+  assert.equal(resolveHandGestures([index, neutral]).code, 1);
+  assert.equal(resolveHandGestures([neutral]).neutral, true);
+  assert.equal(resolveHandGestures([{...index, side: "Unknown"}]).code, undefined);
+  assert.equal(resolveHandGestures([index, index]).code, undefined);
+  assert.equal(classifyStaticHand(hand([0, 2]), 1).confidence, 0);
+  assert.equal(classifyStaticHand(hand([0]).slice(1), 1).confidence, 0);
   const clipped = hand([0]);
   clipped[8].y = 0;
   assert.equal(classifyStaticHand(clipped, 1).confidence, 0);
 });
 
-test("Cerrar una cámara pendiente libera su stream sin tocar una apertura nueva", async t => {
-  const pending = [];
-  Object.defineProperty(navigator, "mediaDevices", {
-    configurable: true, value: { getUserMedia: () => new Promise(resolve => pending.push(resolve)) }
+function fakeStream() {
+  const track = Object.assign(new EventTarget(), {
+    readyState: "live", stops: 0, stop() { this.stops++; }
   });
-  t.after(() => { delete navigator.mediaDevices; });
-  function stream() {
-    const track = Object.assign(new EventTarget(), {
-      readyState: "live", stops: 0, stop() { this.stops++; }
-    });
-    return { track, getTracks: () => [track], getVideoTracks: () => [track] };
+  return { track, getTracks: () => [track], getVideoTracks: () => [track] };
+}
+
+class FakeVideo extends EventTarget {
+  srcObject = null;
+  callbacks = new Map();
+  frame = 0;
+  readyState = 0;
+  videoWidth = 0;
+  videoHeight = 0;
+  plays = 0;
+  async play() { this.plays++; }
+  pause() {}
+  requestVideoFrameCallback(cb) { this.callbacks.set(++this.frame, cb); return this.frame; }
+  cancelVideoFrameCallback(id) { this.callbacks.delete(id); }
+  emitFrame(mediaTime = 1) {
+    for (const [id, cb] of [...this.callbacks]) {
+      this.callbacks.delete(id);
+      cb(performance.now(), {mediaTime});
+    }
   }
-  let frames = 0;
-  const callbacks = new Map();
-  const video = {
-    srcObject: null, readyState: 4, play: async () => {}, pause() {},
-    requestVideoFrameCallback(cb) { callbacks.set(++frames, cb); return frames; },
-    cancelVideoFrameCallback(id) { callbacks.delete(id); }
-  };
-  const first = new CameraController(video);
-  const opening = first.start(() => {}, assert.fail);
-  assert.equal(await first.start(() => {}, assert.fail), false);
-  first.stop();
-  const second = new CameraController(video);
-  let errors = 0;
-  const reopening = second.start(() => { throw new Error("inferencia"); }, () => { errors++; });
-  const recent = stream();
-  pending[1](recent);
-  assert.equal(await reopening, true);
-  const obsolete = stream();
-  pending[0](obsolete);
-  assert.equal(await opening, false);
-  assert.equal(obsolete.track.stops, 1);
-  assert.equal(video.srcObject, recent);
-  assert.equal(callbacks.size, 1);
-  callbacks.get(frames)(100, {mediaTime: 1});
-  recent.track.dispatchEvent(new Event("ended"));
-  assert.equal(errors, 1);
-  assert.equal(callbacks.size, 0);
-  assert.equal(video.srcObject, null);
-  assert.equal(recent.track.stops, 1);
+  ready() {
+    this.readyState = 2;
+    this.videoWidth = 640;
+    this.videoHeight = 480;
+    this.dispatchEvent(new Event("loadedmetadata"));
+    this.dispatchEvent(new Event("loadeddata"));
+    this.dispatchEvent(new Event("canplay"));
+  }
+}
+
+function installCamera(t, getUserMedia) {
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+  t.after(() => { delete navigator.mediaDevices; });
+}
+
+test("20 aperturas al primer intento esperan video válido y liberan stream, callbacks y listeners", async t => {
+  const video = new FakeVideo();
+  const camera = new CameraController(video);
+  let stream, opened = 0, initialized = 0, inferred = 0;
+  installCamera(t, async () => { opened++; return stream = fakeStream(); });
+  for (let i = 0; i < 20; i++) {
+    video.videoWidth = 0;
+    const opening = camera.start(() => inferred++, assert.fail, { prepare() { initialized++; } });
+    assert.equal(await camera.start(assert.fail, assert.fail), false);
+    await delay(0);
+    video.emitFrame(0);
+    assert.equal(initialized, i);
+    assert.equal(inferred, i);
+    video.ready();
+    video.emitFrame(1);
+    assert.equal(await opening, true);
+    assert.equal(initialized, i + 1);
+    video.emitFrame(2);
+    assert.equal(inferred, i + 1);
+    camera.stop();
+    stream.track.dispatchEvent(new Event("ended"));
+    assert.equal(stream.track.stops, 1);
+    assert.equal(video.callbacks.size, 0);
+    assert.equal(video.srcObject, null);
+  }
+  assert.equal(opened, 20);
 });
 
-test("La visión libera el control al perder seguimiento y no conserva el ciclo al cerrar", async () => {
+test("Recupera un arranque sin fotogramas con un solo permiso y un solo reintento", async t => {
+  const video = new FakeVideo();
+  const camera = new CameraController(video, { firstFrameMs: 25 });
+  let opened = 0, recovery = 0;
+  installCamera(t, async () => { opened++; return fakeStream(); });
+  const opening = camera.start(assert.fail, assert.fail, {
+    onRecover() {
+      recovery++;
+      setTimeout(() => { video.ready(); video.emitFrame(); }, 1);
+    }
+  });
+  assert.equal(await opening, true);
+  assert.equal(opened, 1);
+  assert.equal(recovery, 1);
+  assert.equal(video.plays, 2);
+  camera.stop();
+});
+
+test("Agota el reintento de cámara sin pedir más permisos ni dejar listeners", async t => {
+  const video = new FakeVideo();
+  const stream = fakeStream();
+  const camera = new CameraController(video, { firstFrameMs: 20 });
+  let opened = 0;
+  installCamera(t, async () => { opened++; return stream; });
+  await assert.rejects(camera.start(assert.fail, assert.fail), {name: "TimeoutError"});
+  assert.equal(opened, 1);
+  assert.equal(video.plays, 2);
+  assert.equal(video.callbacks.size, 0);
+  assert.equal(stream.track.stops, 1);
+  stream.track.dispatchEvent(new Event("ended"));
+});
+
+test("Cerrar mientras llega el permiso libera el stream obsoleto", async t => {
+  let grant;
+  installCamera(t, () => new Promise(resolve => { grant = resolve; }));
+  const video = new FakeVideo();
+  const camera = new CameraController(video);
+  const opening = camera.start(assert.fail, assert.fail);
+  camera.stop();
+  const stream = fakeStream();
+  grant(stream);
+  assert.equal(await opening, false);
+  assert.equal(stream.track.stops, 1);
+  assert.equal(video.srcObject, null);
+  assert.equal(video.callbacks.size, 0);
+});
+
+test("La visión pausa de inmediato ante conflicto o puño y exige palma antes de reactivar", async () => {
   const documentBefore = globalThis.document;
   globalThis.document = { hidden: false };
-  let frame, owner = "manual", releases = 0, closes = 0, pauses = 0;
-  let detection = hand([0, 1, 2, 3], true);
+  let frame, owner = "manual", closes = 0;
+  let detections = [{landmarks: hand([0, 1, 2, 3]), handedness: "Right", handednessScore: .98}];
   let state;
+  const commands = [];
   const controller = createVisionController({
     manager: {
       acquire() { owner = "vision"; return 1; },
       snapshot: () => ({owner, generation: 1}),
-      release() { owner = "manual"; releases++; },
-      pause() { pauses++; return true; },
-      heartbeat: () => true, submit: () => true, isReal: () => false
+      release() { owner = "manual"; },
+      pause() { commands.push(11); return true; },
+      heartbeat: () => true, submit: (_, __, code) => { commands.push(code); return true; }, isReal: () => true
     },
     renderer: { draw() {}, clear() {} },
     makeCamera: () => ({
       running: false,
-      async start(callback) { frame = callback; this.running = true; return true; },
+      async start(callback, error, {prepare, onReady}) {
+        await prepare();
+        frame = callback;
+        this.running = true;
+        onReady();
+        return true;
+      },
       stop() { this.running = false; }
     }),
     makeTracker: () => ({
       async initialize() {},
-      detect: () => detection ? [{landmarks: detection}] : [],
+      detect: () => detections,
       close() { closes++; }
     }),
     onState: value => { state = value; }
@@ -116,11 +227,25 @@ test("La visión libera el control al perder seguimiento y no conserva el ciclo 
     for (const delta of [-400, -350, -300, -150, 0]) frame(source, now + delta);
     assert.equal(state.calibrated, true);
     assert.equal(controller.arm(), true);
-    detection = null;
-    frame(source, now + 20);
-    assert.equal(pauses, 1);
-    frame(source, now + 600);
-    assert.equal(releases, 1);
+    const right = {...detections[0], landmarks: hand([0])};
+    detections = [right];
+    frame(source, now + 30);
+    frame(source, now + 260);
+    assert.equal(commands.at(-1), 1);
+    detections.push({...right, handedness: "Left"});
+    frame(source, now + 280);
+    assert.equal(commands.at(-1), 11);
+    detections = [right];
+    frame(source, now + 520);
+    frame(source, now + 740);
+    assert.equal(commands.filter(code => code === 1).length, 1);
+    detections = [right, {...right, handedness: "Unknown", landmarks: hand([])}];
+    frame(source, now + 760);
+    assert.equal(state.command, "DETENER");
+    detections = [];
+    frame(source, now + 800);
+    frame(source, now + 1380);
+    assert.equal(owner, "manual");
     controller.close();
     assert.equal(closes, 1);
     assert.equal(state.running, false);

@@ -125,7 +125,7 @@ export function bindModalityPanel(manager, {
   }
 
   function renderVision(state) {
-    get("vision-hands").textContent = state.hands;
+    get("vision-hands").textContent = state.hand;
     get("vision-gesture").textContent = state.gesture + " · " + Math.round(state.confidence * 100) + "%";
 
     get("vision-command").textContent =
@@ -136,9 +136,14 @@ export function bindModalityPanel(manager, {
         ? "Referencia neutral lista"
         : state.calibration || "Pendiente";
 
-    get("vision-state").textContent =
-      (state.armed ? "ARMADO - " : "DESARMADO - ") +
-      state.message;
+    const status = get("vision-state");
+    if (status.textContent !== state.status) status.textContent = state.status;
+    get("vision-armed").textContent = state.armed ? "Habilitado" : "Deshabilitado";
+    get("vision-movement").textContent = state.movement;
+    const details = get("vision-diagnostics");
+    if (details.textContent !== state.diagnostics) details.textContent = state.diagnostics;
+    const feedback = get("vision-feedback");
+    if (feedback.textContent !== state.message) feedback.textContent = state.message;
 
     get("vision-start").disabled =
       state.running || state.starting;
@@ -160,7 +165,7 @@ export function bindModalityPanel(manager, {
 
     selected = "manual";
 
-    controller?.close(reason);
+    controller?.close();
     sensorController.close(reason);
     voiceController.close(reason);
 
@@ -195,17 +200,17 @@ export function bindModalityPanel(manager, {
 
     get("vision-start").disabled = true;
     get("vision-state").textContent =
-      "Cargando modulo de vision";
+      "Iniciando cámara";
 
     try {
       const { createVisionController } = await import(
-        "./vision/vision-controller.js"
+        "./vision/vision-controller.js?v=vision-manos-v1"
       );
 
       if (
         generation !== attempt ||
         selected !== "vision" ||
-        !auxiliaryAvailable()
+        document.hidden
       ) return;
 
       if (!controller) {
@@ -217,13 +222,12 @@ export function bindModalityPanel(manager, {
         });
       }
 
-      controller.setGroup(get("vision-group").value);
       controller.setConfidence(Number(get("vision-confidence").value));
       await controller.start();
 
     } catch (error) {
-      get("vision-state").textContent =
-        "Error: " + error.message;
+      get("vision-state").textContent = "Error de cámara";
+      get("vision-feedback").textContent = error.message;
 
     } finally {
       loading = false;
@@ -248,7 +252,6 @@ export function bindModalityPanel(manager, {
     "click",
     () => controller?.calibrate()
   );
-  get("vision-group").addEventListener("change", event => controller?.setGroup(event.target.value));
   get("vision-confidence").addEventListener("change", event => controller?.setConfidence(Number(event.target.value)));
 
   get("vision-arm").addEventListener("click", () => {

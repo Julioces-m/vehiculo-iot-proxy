@@ -184,6 +184,23 @@ async function staticServer(t) {
   const mime = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml" };
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://localhost").pathname;
+    if (pathname === "/assets/vendor/mediapipe/vision_bundle.mjs") {
+      response.writeHead(200, { "Content-Type": "text/javascript" }).end(`
+        export const FilesetResolver = { forVisionTasks: async () => ({}) };
+        export const HandLandmarker = { createFromOptions: async () => {
+          mock.visionModels = (mock.visionModels ?? 0) + 1;
+          return {
+            detectForVideo: video => {
+              if (video.readyState < 2 || !video.videoWidth) throw new Error("Video sin fotogramas");
+              mock.visionFrames = (mock.visionFrames ?? 0) + 1;
+              return {landmarks: []};
+            },
+            close: () => { mock.visionClosed = (mock.visionClosed ?? 0) + 1; }
+          };
+        }};
+      `);
+      return;
+    }
     const path = pathname === "/" ? "index.html" : pathname.slice(1);
     if (!/^(index\.html|(?:css|js|assets)\/[a-z0-9/.-]+\.(?:js|css|svg))$/i.test(path) || path.includes("..")) {
       response.writeHead(404).end();
@@ -311,18 +328,15 @@ async function armControl(page) {
 
   if (armed) return;
 
+  const before = await page.js(movements);
   await page.js(`document.querySelector("${button}").click()`);
 
-  await page.wait("Boolean(document.querySelector('dialog[open]'))");
-
-  await page.js(`(() => {
-    for (const checkbox of document.querySelectorAll("dialog [data-safety]")) {
-      checkbox.checked = true;
-      checkbox.dispatchEvent(new Event("change"));
-    }
-
-    document.querySelector("dialog [data-accept]").click();
-  })()`);
+  if (await page.js(`document.querySelector("${button}").textContent === "CONFIRMAR ARMADO"`)) {
+    assert.equal(await page.js("document.querySelector('#real-arm-status').dataset.state"), "DESARMADO");
+    assert.equal(await page.js("Boolean(document.querySelector('dialog[open]'))"), false);
+    assert.equal(await page.js(movements), before);
+    await page.js(`document.querySelector("${button}").click()`);
+  }
 
   await page.wait(
     `document.querySelector("${button}").textContent === "DESARMAR REAL"`
@@ -506,6 +520,9 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
 
 
   await t.test("Un fallo de visión y un cambio de foco al abrir preservan ruta, sesión y conexión", async () => {
+    await js(`Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true, value: () => Promise.reject(new DOMException("Permiso de prueba denegado", "NotAllowedError"))
+    })`);
     const before = await js(movements);
     const pageIdentity = await js("[performance.timeOrigin, location.hash]");
     await js("document.querySelector('#modality-vision').click()");
@@ -520,7 +537,47 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     assert.equal(await js(openSockets), 1);
     assert.deepEqual(await js("[performance.timeOrigin, location.hash]"), pageIdentity);
     assert.equal(await js(movements), before);
+    await wait("document.querySelector('#vision-state').textContent === 'Error de cámara'");
+    await js("delete navigator.mediaDevices.getUserMedia");
     await js("document.querySelector('#modality-manual').click()");
+  });
+
+  await t.test("Visión DEMO abre al primer intento con un stream de video sintético", async () => {
+    const before = await js(movements);
+    await js(`(() => {
+      mock.visionStreams = 0;
+      mock.visionStopped = 0;
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        value: async () => {
+          mock.visionStreams++;
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d");
+          const stream = canvas.captureStream(24);
+          const [track] = stream.getVideoTracks();
+          let count = 0;
+          const frames = setInterval(() => {
+            ctx.fillStyle = count++ % 2 ? "orange" : "navy";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }, 40);
+          const stop = track.stop.bind(track);
+          track.stop = () => { clearInterval(frames); mock.visionStopped++; stop(); };
+          return stream;
+        }
+      });
+      document.querySelector("#modality-vision").click();
+      document.querySelector("#vision-start").click();
+      document.querySelector("#vision-start").click();
+    })()`);
+    await wait("document.querySelector('#vision-state').textContent === 'Cámara lista' && mock.visionFrames > 2");
+    assert.equal(await js("mock.visionStreams"), 1);
+    assert.equal(await js("mock.visionModels"), 1);
+    assert.equal(await js("Boolean(document.querySelector('#vision-group'))"), false);
+    await js("document.querySelector('#modality-manual').click()");
+    assert.equal(await js("mock.visionClosed"), 1);
+    assert.equal(await js("mock.visionStopped"), 1);
+    assert.equal(await js(movements), before);
+    await js("delete navigator.mediaDevices.getUserMedia");
   });
 
   await t.test("Recarga, cancelación de consultas anteriores y revocación del vehículo", async () => {
@@ -915,6 +972,18 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
     await js(`mock.emit({tipo_evento: "demo_cancelada", vehiculo_id: 1, demo_id: 90,
       execution_id: "secuencia-local", parada_confirmada: true})`);
     await wait("document.querySelector('#cancel-demo').disabled");
+  });
+
+  await t.test("El armado reutiliza la confirmación de la misma unidad y verifica un DETENER nuevo", async () => {
+    const control = "document.querySelector('.twin-arm-panel button')";
+    await js(control + ".click()");
+    await wait("document.querySelector('#real-arm-status').dataset.state === 'DESARMADO' && !" + control + ".disabled");
+    const before = await js(movements);
+    await js(control + ".click()");
+    await wait("document.querySelector('#real-arm-status').dataset.state === 'ARMADO'");
+    assert.equal(await js(movements), before + 1);
+    assert.equal(await js("mock.calls.filter(call => call.path.endsWith('/movimiento')).at(-1).body.comando"), 11);
+    assert.equal(await js(openSockets), 1);
   });
 
   console.log("Capturas con servicios de prueba: " + folder);

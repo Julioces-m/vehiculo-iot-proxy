@@ -58,7 +58,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
   let pulseTimer;
   let motionGeneration = 0;
   let auxiliaryPulse;
-  let cancelArmingDialog;
+  let safetyPrompt = false;
+  let safetyConsent;
+  let armFailure = "";
   let verifiedStop;
 
   const armPanel = document.createElement("div");
@@ -67,75 +69,66 @@ export function createControl(api, { confirmMovement, onDenied }) {
   const armStatus = document.createElement("p");
   const armButton = document.createElement("button");
 
+  armStatus.id = "real-arm-status";
+  armStatus.setAttribute("role", "status");
   armButton.type = "button";
+  armButton.setAttribute("aria-describedby", armStatus.id);
   armButton.className = "btn btn-warning";
 
   armPanel.append(armStatus, armButton);
   get("modalities-panel").querySelector("nav").after(armPanel);
 
-  function realReady() {
+  function realBlockReason() {
+    if (!current || current.signal?.aborted || !current.user) return "Selecciona un vehículo con una sesión válida.";
+    if (!navigator.onLine) return "El navegador está sin conexión.";
+    if (document.hidden || !document.hasFocus() || get("dashboard").hidden ||
+        document.querySelector('[data-view="control"]').hidden) return "Vuelve a la pestaña de control.";
     const link = getTwinLink();
-    return Boolean(
-      current &&
-      current.detail &&
-      !current.signal?.aborted &&
-      navigator.onLine &&
-      !document.hidden &&
-      document.hasFocus() &&
-      !get("dashboard").hidden &&
-      !document.querySelector('[data-view="control"]').hidden &&
-      motion &&
-      link.apiReady &&
-      link.connected &&
-      link.presence === true &&
-      link.vehicleId === current.vehicle.id_vehiculo &&
-      allowed("vehiculos.monitorear") &&
-      permits(STOP) &&
-      DIRECTIONS.some(permits)
-    );
+    if (!current.detail || !motion || !link.apiReady) return "La API todavía no verifica el vehículo.";
+    if (!allowed("vehiculos.monitorear") || !allowed("vehiculos.controlar") ||
+        !permits(STOP) || !DIRECTIONS.some(permits)) return "Faltan permisos o comandos activos de control.";
+    if (!link.connected || link.vehicleId !== current.vehicle.id_vehiculo) return "WSS sin autenticar para este vehículo.";
+    if (link.presence !== true) return "El dispositivo no está disponible.";
+    return "";
+  }
+
+  const realReady = () => realBlockReason() === "";
+
+  function armBlockReason() {
+    return realBlockReason() ||
+      (selectedModality !== "manual" && !auxiliaryAvailable() ? "Modalidad no autorizada para esta unidad." : "") ||
+      (auxiliaryPulse || sequenceBusy() || motion?.snapshot().stopping ? "Hay una maniobra o detención en curso." : "");
   }
 
   function renderArm() {
     armPanel.hidden = isDemo();
-
     if (isDemo()) return;
 
-    armButton.textContent = armed
-      ? "DESARMAR REAL"
-      : armPending
-      ? "CANCELAR ARMADO"
-      : "ARMAR CONTROL REAL";
-
-    armButton.disabled =
-      !armed && !armPending && !canArmReal();
-
-    armButton.className = armed
-      ? "btn btn-danger"
-      : "btn btn-warning";
-
-    armStatus.textContent = armed
-      ? "REAL ARMADO - Movimientos autorizados"
-      : armPending
-      ? "Verificando parada del dispositivo..."
-      : canArmReal()
-      ? "REAL DESARMADO - Listo para verificar STOP"
-      : "REAL BLOQUEADO - Comprueba API, WSS y dispositivo";
-  }
-
-  function canArmReal() {
-    return realReady() && !auxiliaryPulse && !sequenceBusy() && !motion.snapshot().stopping &&
-      (selectedModality === "manual" || auxiliaryAvailable());
+    const blocked = armBlockReason();
+    const issue = (armed ? realBlockReason() : blocked) || armFailure ||
+      (motion?.snapshot().latched ? "Detención sin confirmar. Verifica DETENER al reintentar." : "");
+    const state = armPending ? "VERIFICANDO" : issue ? "BLOQUEADO" : armed ? "ARMADO" : "DESARMADO";
+    armStatus.dataset.state = state;
+    armStatus.textContent = safetyPrompt
+      ? state + " · Confirma que la zona está despejada, hay un corte físico disponible y la prueba está autorizada y supervisada."
+      : state + (state === "BLOQUEADO" ? " · " + issue : "");
+    armButton.textContent = armed ? "DESARMAR REAL" : armPending ? "CANCELAR ARMADO"
+      : safetyPrompt ? "CONFIRMAR ARMADO" : "ARMAR CONTROL REAL";
+    armButton.disabled = !armed && !armPending && Boolean(blocked);
+    armButton.className = armed ? "btn btn-danger" : "btn btn-warning";
   }
 
   function disarm(reason = "Control REAL desarmado", {
-    closeAuxiliary = true, forceStop = false, preserveSetup = false
+    closeAuxiliary = true, forceStop = false, preserveSetup = false, keepConsent = false
   } = {}) {
     const wasLive = armed || armPending;
 
     armed = false;
     armPending = false;
     armAttempt++;
-    cancelArmingDialog?.();
+    safetyPrompt = false;
+    armFailure = "";
+    if (!keepConsent) safetyConsent = undefined;
 
     clearTimeout(pulseTimer);
 
@@ -163,89 +156,16 @@ export function createControl(api, { confirmMovement, onDenied }) {
   }
 
   
-  function confirmRealSafety() {
-    return new Promise(resolve => {
-      const dialog = document.createElement("dialog");
-
-      dialog.style.cssText =
-        "background:#202428;color:white;" +
-        "border:1px solid #eab308;border-radius:14px;" +
-        "padding:25px;max-width:460px;width:90%;";
-
-      dialog.innerHTML = `
-        <h4>Autorizar control REAL</h4>
-
-        <p>Comprueba las condiciones de seguridad:</p>
-
-        <label>
-          <input type="checkbox" data-safety>
-          Zona de movimiento despejada.
-        </label>
-
-        <br><br>
-
-        <label>
-          <input type="checkbox" data-safety>
-          Corte fisico de alimentacion disponible.
-        </label>
-
-        <br><br>
-
-        <label>
-          <input type="checkbox" data-safety>
-          Prueba autorizada y supervisada.
-        </label>
-
-        <br><br>
-
-        <button type="button" class="btn btn-warning"
-          data-accept disabled>
-          CONFIRMAR ARMADO
-        </button>
-
-        <button type="button" class="btn btn-secondary"
-          data-cancel>
-          CANCELAR
-        </button>
-      `;
-
-      document.body.append(dialog);
-
-      const checks = [...dialog.querySelectorAll("[data-safety]")];
-      const accept = dialog.querySelector("[data-accept]");
-
-      function finish(value) {
-        cancelArmingDialog = undefined;
-        dialog.remove();
-        resolve(value);
-      }
-
-      for (const check of checks) {
-        check.addEventListener("change", () => {
-          accept.disabled = !checks.every(c => c.checked);
-        });
-      }
-
-      accept.onclick = () => {
-        finish(checks.every(c => c.checked));
-      };
-
-      dialog.querySelector("[data-cancel]").onclick =
-        () => finish(false);
-
-      dialog.addEventListener("cancel", event => {
-        event.preventDefault();
-        finish(false);
-      });
-
-      cancelArmingDialog = () => finish(false);
-      dialog.showModal();
-    });
-  }
-
   async function armReal() {
-    if (isDemo() || !canArmReal() || armed || armPending) return;
-
+    if (isDemo() || armBlockReason() || armed || armPending) return;
+    armFailure = "";
+    if (!safetyPrompt && !(safetyConsent?.context === current && performance.now() < safetyConsent.expires)) {
+      safetyPrompt = true;
+      renderArm();
+      return;
+    }
+    if (safetyPrompt) safetyConsent = { context: current, expires: performance.now() + 60_000 };
+    safetyPrompt = false;
     const attempt = ++armAttempt;
     const context = current;
     const source = selectedModality;
@@ -254,31 +174,21 @@ export function createControl(api, { confirmMovement, onDenied }) {
     renderControls();
 
     try {
-      const accepted = await confirmRealSafety();
-      if (!accepted || !canArmReal() || isDemo() || attempt !== armAttempt ||
-          current !== context || selectedModality !== source) return;
-
       await motion.emergencyStop(order);
 
-      if (attempt !== armAttempt ||
-          current !== context ||
-          isDemo()) return;
-
+      if (attempt !== armAttempt || current !== context || isDemo() || source !== selectedModality) return;
       const state = motion.snapshot();
-
       if (!realReady() || state.latched || state.stopping) {
-        tell("command-feedback",
-          "No se pudo confirmar una parada segura.");
+        armFailure = realBlockReason() || "DETENER no fue confirmado por el dispositivo.";
+        safetyConsent = undefined;
         return;
       }
-
       armed = true;
-
-      tell("command-feedback",
-        "REAL armado. Movimientos breves autorizados.");
     } catch {
-      tell("command-feedback",
-        "No fue posible armar el control REAL.");
+      if (attempt === armAttempt) {
+        armFailure = "No se pudo verificar DETENER.";
+        safetyConsent = undefined;
+      }
     } finally {
       if (attempt === armAttempt) {
         armPending = false;
@@ -370,6 +280,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
 
       armed = false;
       armPending = false;
+      safetyConsent = undefined;
       armAttempt++;
 
       clearTimeout(pulseTimer);
@@ -488,6 +399,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       if (auxiliaryPulse === pulse) auxiliaryPulse = null;
       if (motion === pulse.controller && (!acknowledged?.confirmed || !stopped) && armed) {
         armed = false;
+        safetyConsent = undefined;
         releaseAuxiliary("Movimiento o detención sin confirmar. Rearmado requerido.");
       }
       pulse.finish(Boolean(acknowledged?.confirmed && stopped));
@@ -673,6 +585,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
     const contextChanged = force || next !== current;
 
     if (contextChanged) {
+      safetyConsent = undefined;
+      safetyPrompt = false;
+      armFailure = "";
       if (armed || armPending) disarm("Cambio de contexto. Control desarmado.");
       else releaseAuxiliary("Cambio de contexto");
       cancelLocalDemo();
@@ -925,11 +840,20 @@ export function createControl(api, { confirmMovement, onDenied }) {
   run.addEventListener("click", () => changeDemo("run"));
   cancel.addEventListener("click", () => changeDemo("cancel"));
   armButton.addEventListener("click", () => {
-    if (armed || armPending) disarm();
+    if (armed || armPending) disarm(undefined, { keepConsent: armed });
     else armReal();
+  });
+  armButton.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !safetyPrompt) return;
+    safetyPrompt = false;
+    renderArm();
   });
 
   function refreshAvailability() {
+    if (realBlockReason()) {
+      safetyConsent = undefined;
+      safetyPrompt = false;
+    }
     if (!isDemo() && (armed || armPending) &&
         (!realReady() || (selectedModality !== "manual" && !auxiliaryAvailable()))) {
       disarm("Conexion perdida. Rearmado manual requerido.");
@@ -1000,7 +924,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
     refreshAvailability,
     changeModality() {
       if (isDemo()) get("stop-button").click();
-      else if (armed || armPending) disarm("Cambio de modalidad. Rearmado manual requerido.", {
+      else if (armed || armPending || safetyPrompt) disarm("Cambio de modalidad. Rearmado manual requerido.", {
         closeAuxiliary: false
       });
     },

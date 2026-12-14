@@ -1,4 +1,4 @@
-import { bindModalityPanel } from "./modalities/modality-panel.js";
+import { bindModalityPanel } from "./modalities/modality-panel.js?v=vision-manos-v1";
 // TWIN_MODALITY_PANEL_V1
 
 import { receiveTwinEvent, setTwinConnection } from "./twin-sync.js";
@@ -6,7 +6,7 @@ import { api } from "./api.js?v=54-demos-v4";
 import { bindAuthentication } from "./authentication.js";
 import { createAdministration } from "./administration.js";
 import { createConnectivity } from "./connectivity.js";
-import { createControl } from "./control.js";
+import { createControl } from "./control.js?v=vision-manos-v1";
 import { createMonitoring } from "./monitoring.js";
 import { startNavigation } from "./navigation.js";
 import { checkedVehicles, hasPermission, preferredVehicle, rememberMovement, rememberVehicle } from "./state.js";

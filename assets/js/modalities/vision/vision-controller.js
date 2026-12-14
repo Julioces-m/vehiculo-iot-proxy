@@ -1,12 +1,12 @@
-import { CameraController } from "./camera.js";
+import { CameraController } from "./camera.js?v=vision-manos-v1";
 import { HandTracker } from "./hand-tracker.js";
 import { distance3D, validateLandmarks } from "./hand-geometry.js";
 import { createGestureStability } from "./gesture-stability.js";
 import { VisionRenderer } from "./vision-renderer.js";
-import { classifyStaticHand, HAND_COMMANDS, smoothLandmarks } from "./static-hand.js";
+import { classifyStaticHand, resolveHandGestures, smoothLandmarks } from "./static-hand.js?v=vision-manos-v1";
 import { LOCAL_COMMANDS } from "../../twin-bridge.js";
 
-const NEUTRAL_MS = 350;
+const NEUTRAL_MS = 300;
 const FRAME_TIMEOUT_MS = 200;
 const TIMING = { activationMs: 220, fistMs: 300, trackingLossMs: 500 };
 
@@ -17,31 +17,35 @@ export function createVisionController({
   renderer = new VisionRenderer(canvas)
 }) {
   const stability = createGestureStability({ timing: TIMING });
-  let camera, tracker, startup, token, guard, stableSince, activeCode, lastDispatch;
-  let lastFrame, awaitingFirstFrame = false;
-  let points, wrist, count, samples = 0;
+  let camera, tracker, startup, token, stableSince, activeCode, lastDispatch, lastFrame;
+  let tracks = new Map();
+  let samples = 0;
   let calibrated = false;
   let collecting = false;
-  let group = "drive";
   let minimumConfidence = 0.8;
-  let message = "Cámara desactivada";
+  let status = "Cámara apagada";
+  let message = "";
   let gesture;
-  let hands = 0;
+  let detections = [];
 
   function publish() {
     onState({
       running: camera?.running === true,
-      starting: Boolean(startup),
+      starting: Boolean(startup) || status === "Recuperando conexión",
+      status,
       armed: token != null,
       armable: calibrated && stableSince != null && performance.now() - stableSince >= NEUTRAL_MS,
       calibrated,
       collecting,
-      calibration: collecting ? "Mantén la palma abierta · " + samples + "/5 muestras" : null,
-      hands,
+      calibration: collecting ? "Mantén la palma abierta" : null,
+      hand: gesture?.hand ?? "Sin mano",
       gesture: gesture?.label ?? "Sin gesto",
       confidence: gesture?.confidence ?? 0,
-      command: LOCAL_COMMANDS[HAND_COMMANDS[group][(gesture?.count ?? 0) - 1]] ?? "DETENER",
-      message
+      command: LOCAL_COMMANDS[gesture?.code] ?? "DETENER",
+      movement: activeCode == null ? "En pausa" : LOCAL_COMMANDS[activeCode],
+      message,
+      diagnostics: detections.map(({ handedness, handednessScore, landmarks }) =>
+        `${handedness} · lateralidad ${Math.round((handednessScore ?? 0) * 100)}% · ${landmarks?.length ?? 0} puntos`).join("\n")
     });
   }
 
@@ -57,43 +61,37 @@ export function createVisionController({
     publish();
   }
 
-  function setGroup(value) {
-    if (!Object.hasOwn(HAND_COMMANDS, value) || group === value) return;
-    stop("Grupo cambiado. Habilita los gestos de nuevo.");
-    group = value;
-    stableSince = null;
-    samples = 0;
-    publish();
+  function observe(sourceVideo, found) {
+    const aspect = sourceVideo.videoWidth / sourceVideo.videoHeight;
+    const nextTracks = new Map();
+    const poses = found.map(({handedness: side, handednessScore, landmarks}) => {
+      const previous = tracks.get(side);
+      const jumped = previous && validateLandmarks(landmarks) && distance3D(previous.points[0], landmarks[0]) > 0.14;
+      const raw = classifyStaticHand(landmarks, aspect, jumped ? null : previous?.pose);
+      if (!raw.pose || raw.fist || !validateLandmarks(landmarks)) return { side, handednessScore, gesture: raw };
+      const points = smoothLandmarks(jumped ? null : previous?.points, landmarks);
+      const filtered = classifyStaticHand(points, aspect, previous?.pose);
+      nextTracks.set(side, { points, pose: filtered.pose });
+      return {side, handednessScore, gesture: jumped || filtered.pose !== raw.pose
+        ? {label: "Gesto en transición", confidence: 0} : filtered};
+    });
+    tracks = nextTracks;
+    return resolveHandGestures(poses);
   }
 
   function onFrame(sourceVideo, now) {
-    if (document.hidden) return close("Pestaña oculta");
-    if (awaitingFirstFrame) {
-      clearTimeout(guard);
-      guard = undefined;
-      awaitingFirstFrame = false;
-    }
-    guard ??= setTimeout(checkFrames, FRAME_TIMEOUT_MS);
+    if (document.hidden) return close();
     lastFrame = now;
-    const detections = tracker.detect(sourceVideo, now);
-    hands = detections.length;
-    const raw = hands === 1 ? detections[0].landmarks : null;
-    const aspect = sourceVideo.videoWidth / sourceVideo.videoHeight;
-    const complete = validateLandmarks(raw);
-    const jumped = complete && wrist && distance3D(wrist, raw[0]) > 0.14;
-    const observed = complete && !jumped ? classifyStaticHand(raw, aspect) : null;
-    wrist = complete ? raw[0] : null;
-    points = observed?.count ? smoothLandmarks(points, raw) : null;
-    gesture = points ? classifyStaticHand(points, aspect, count) : observed;
-    count = gesture?.count;
-    const neutral = gesture?.neutral === true;
+    detections = tracker.detect(sourceVideo, now);
+    gesture = observe(sourceVideo, detections);
+    const neutral = gesture.neutral === true;
     if (neutral) {
       stableSince ??= now;
-      samples = Math.min(5, samples + 1);
-      if (collecting && samples >= 5 && now - stableSince >= NEUTRAL_MS) {
+      samples++;
+      if (collecting && samples >= 4 && now - stableSince >= NEUTRAL_MS) {
         calibrated = true;
         collecting = false;
-        message = "Palma neutra verificada. Ya puedes habilitar los gestos.";
+        message = "";
       }
     } else {
       stableSince = null;
@@ -101,16 +99,16 @@ export function createVisionController({
     }
 
     if (token != null) {
-      const code = gesture?.confidence >= minimumConfidence ? HAND_COMMANDS[group][(count ?? 0) - 1] : undefined;
+      const code = gesture.pose && gesture.confidence >= minimumConfidence ? gesture.code : undefined;
       const changed = activeCode != null && code !== activeCode && !neutral;
       const valid = Boolean(neutral || code) && !changed;
-      const decision = stability.update({ code, valid, fist: gesture?.stop && !neutral, neutral, now });
+      const decision = stability.update({ code, valid, fist: gesture.fist, neutral, now });
       if (decision.type === "DISARM") {
         stop(decision.reason);
       } else if (decision.type === "PAUSE") {
         activeCode = null;
         if (!manager.pause("vision", token, { neutral })) stop("Autorización perdida");
-        else message = decision.reason;
+        else message = !valid && !gesture.fist ? gesture.label : "";
       } else if (!manager.heartbeat("vision", token)) {
         stop("Autorización caducada");
       } else if (activeCode !== code || (!manager.isReal() && code < 9 && now - lastDispatch >= 100)) {
@@ -118,7 +116,7 @@ export function createVisionController({
         else {
           activeCode = code;
           lastDispatch = now;
-          message = "Entrada: " + LOCAL_COMMANDS[code];
+          message = "";
         }
       }
     }
@@ -127,54 +125,59 @@ export function createVisionController({
     publish();
   }
 
-  function checkFrames() {
-    guard = undefined;
-    const elapsed = performance.now() - lastFrame;
-    if (!Number.isFinite(elapsed) || elapsed >= FRAME_TIMEOUT_MS) {
-      close("Sin fotogramas de cámara. Vuelve a abrirla para continuar.");
-    } else {
-      guard = setTimeout(checkFrames, FRAME_TIMEOUT_MS - elapsed);
-    }
-  }
-
   async function start() {
     if (startup || camera) return false;
-    const attempt = { cancelled: false, attached: false };
+    const attempt = { cancelled: false };
     startup = attempt;
-    const nextCamera = makeCamera();
-    const nextTracker = makeTracker();
-    message = "Cargando MediaPipe";
+    const nextCamera = camera = makeCamera();
+    status = "Iniciando cámara";
+    message = "";
     publish();
     try {
-      await nextTracker.initialize();
-      if (attempt.cancelled) return false;
-      attempt.attached = true;
-      tracker = nextTracker;
-      camera = nextCamera;
-      if (!await camera.start(onFrame, error => close(error.message)) || attempt.cancelled) return false;
-      lastFrame = performance.now();
-      awaitingFirstFrame = true;
-      guard ??= setTimeout(checkFrames, 1200);
-      calibrate();
-      return true;
+      return await nextCamera.start(onFrame, fail, {
+        async prepare() {
+          status = "Preparando reconocimiento";
+          publish();
+          const nextTracker = makeTracker();
+          try {
+            await nextTracker.initialize();
+            if (!attempt.cancelled) tracker = nextTracker;
+          } finally {
+            if (tracker !== nextTracker) nextTracker.close();
+          }
+        },
+        onRecover() {
+          status = "Recuperando conexión";
+          resetCalibration();
+          stop("Se perdió el video. Vuelve a habilitar los gestos cuando se recupere.");
+        },
+        onReady() {
+          status = "Cámara lista";
+          calibrate();
+        }
+      });
     } catch (error) {
-      if (!attempt.cancelled) close(error.message);
+      if (!attempt.cancelled) fail(error);
       return false;
     } finally {
       if (startup === attempt) startup = null;
-      if (!attempt.attached) nextTracker.close();
       publish();
     }
   }
 
+  function resetCalibration() {
+    stableSince = lastFrame = gesture = null;
+    tracks.clear();
+    detections = [];
+    samples = 0;
+    calibrated = collecting = false;
+  }
+
   function calibrate() {
     if (!camera?.running) return false;
-    stop("Mantén una palma abierta dentro del cuadro.");
-    calibrated = false;
-    stableSince = null;
-    samples = 0;
+    resetCalibration();
     collecting = true;
-    publish();
+    stop("");
     return true;
   }
 
@@ -183,7 +186,7 @@ export function createVisionController({
     if (!camera?.running || token != null || !calibrated || stableSince == null ||
         now - stableSince < NEUTRAL_MS || now - lastFrame >= FRAME_TIMEOUT_MS) return false;
     token = manager.acquire("vision");
-    message = token == null ? "Control ocupado o armado REAL pendiente" : "Visión armada";
+    message = token == null ? "Control ocupado o armado REAL pendiente" : "";
     publish();
     return token != null;
   }
@@ -191,24 +194,26 @@ export function createVisionController({
   function setConfidence(value) {
     if (![0.76, 0.8, 0.86].includes(value) || value === minimumConfidence) return;
     minimumConfidence = value;
-    stop("Umbral actualizado. Muestra la palma y habilita los gestos.");
+    stop("Habilita los gestos con la palma abierta.");
   }
 
-  function close(reason = "Cámara cerrada") {
+  function close() {
     if (startup) startup.cancelled = true;
-    stop(reason);
-    clearTimeout(guard);
-    guard = undefined;
-    awaitingFirstFrame = false;
     camera?.stop();
     tracker?.close();
     camera = tracker = null;
-    points = wrist = count = gesture = stableSince = lastFrame = null;
-    samples = hands = 0;
-    calibrated = collecting = false;
+    resetCalibration();
+    status = "Cámara apagada";
+    stop("");
     renderer.clear();
+  }
+
+  function fail(error) {
+    close();
+    status = "Error de cámara";
+    message = error.message;
     publish();
   }
 
-  return { start, stop, calibrate, arm, setGroup, setConfidence, close, publish };
+  return { start, stop, calibrate, arm, setConfidence, close, publish };
 }

@@ -24,6 +24,7 @@ export class HandTracker {
   }
 
   detect(video, timestamp) {
+    // La vista previa se refleja con CSS; el video de inferencia conserva sus píxeles originales.
     const result = this.landmarker.detectForVideo(video, timestamp);
     return result.landmarks.map((landmarks, index) => {
       const category = result.handedness?.[index]?.[0];
