@@ -4,12 +4,14 @@ import {
   defaults,
   GESTURES,
   GestureFilter,
-  relative
+  screenPose,
+  screenAxes,
+  smoothOrientation
 } from "./sensors.js";
 
 const TIMING = Object.freeze({
   freshness: 200,
-  history: 500,
+  calibration: 450,
   neutral: 240,
   renewal: 100,
   interval: 40,
@@ -26,6 +28,9 @@ export function createSensorController({
   let motion = null;
   let gravity = null;
   let history = [];
+  let calibrationStarted = null;
+  let calibrationProgress = 0;
+  let sensitivity = 0;
   let neutral = null;
   let neutralSince = null;
 
@@ -33,6 +38,7 @@ export function createSensorController({
   let starting = false;
   let held = false;
   let motionAvailable = false;
+  let receivedMotion = false;
   let generation = 0;
   let token = null;
   let timer = null;
@@ -45,13 +51,14 @@ export function createSensorController({
 
   const fresh = (sample, now) =>
     Boolean(sample && now - sample.time < TIMING.freshness);
+  const screenAngle = () => window.screen?.orientation?.angle ?? window.orientation ?? 0;
 
   function publish() {
     const now = performance.now();
 
     const position = fresh(orientation, now)
       ? neutral
-        ? relative(orientation, neutral)
+        ? screenPose(orientation, neutral, screenAngle())
         : orientation
       : null;
 
@@ -60,6 +67,8 @@ export function createSensorController({
       starting,
       held,
       calibrated: Boolean(neutral),
+      calibrationProgress,
+      calibrating: calibrationStarted !== null,
       orientation: position,
       motion: fresh(motion, now) ? motion : null,
       motionAvailable,
@@ -118,18 +127,20 @@ export function createSensorController({
 
     const time = performance.now();
 
-    orientation = {
+    const sample = {
       pitch: event.beta,
       roll: event.gamma,
       yaw: event.alpha,
       time
     };
-
-    history.push(orientation);
-
-    history = history
-      .filter(sample => time - sample.time <= TIMING.history)
-      .slice(-60);
+    orientation = smoothOrientation(orientation, sample);
+    if (!orientation) {
+      release("Salto de orientación. Regresa a neutro.");
+      history = [];
+      neutralSince = null;
+      return;
+    }
+    if (calibrationStarted !== null) history.push(sample);
   }
 
   function axis(value) {
@@ -165,10 +176,21 @@ export function createSensorController({
       }
     }
 
+    if (Object.values(acceleration).some(value => Math.abs(value) > 80)) {
+      motion = null;
+      if (held) release("Lectura de aceleración anómala");
+      return;
+    }
+    const {x, y} = screenAxes(acceleration.x, acceleration.y, screenAngle());
+    receivedMotion = true;
     motion = {
-      x: Math.abs(acceleration.x),
-      y: Math.abs(acceleration.y),
+      x: Math.abs(x),
+      y: Math.abs(y),
       z: Math.abs(acceleration.z),
+      signedX: x,
+      signedY: y,
+      rotation: Math.hypot(event.rotationRate?.alpha ?? 0,
+        event.rotationRate?.beta ?? 0, event.rotationRate?.gamma ?? 0),
       time: performance.now()
     };
   }
@@ -180,6 +202,12 @@ export function createSensorController({
 
     if (!fresh(orientation, now)) {
       if (held) release("Se perdio la orientacion");
+      if (calibrationStarted !== null && now - calibrationStarted >= TIMING.calibration) {
+        calibrationStarted = null;
+        calibrationProgress = 0;
+        history = [];
+        message = "Calibración interrumpida. Faltan lecturas de orientación.";
+      }
 
       neutralSince = null;
       gesture = null;
@@ -191,8 +219,27 @@ export function createSensorController({
       ? motion
       : null;
 
+    if (calibrationStarted !== null) {
+      calibrationProgress = Math.min(100, Math.round(100 * (now - calibrationStarted) / TIMING.calibration));
+      if (acceleration && (Math.max(acceleration.x, acceleration.y, acceleration.z) > 3 ||
+          acceleration.rotation > 20)) history = [];
+      if (calibrationProgress === 100) {
+        if (motionAvailable && !receivedMotion) {
+          motionAvailable = false;
+          window.removeEventListener("devicemotion", onMotion);
+        }
+        neutral = history.length >= 5 && (!motionAvailable || acceleration) ? calibrate(history) : null;
+        calibrationStarted = null;
+        history = [];
+        message = neutral
+          ? motionAvailable ? "Posición neutral calibrada" : "Orientación calibrada · sacudidas no disponibles"
+          : "Lecturas inestables. Mantén el teléfono quieto y repite.";
+      }
+    }
+
     gesture = neutral
-      ? classify(relative(orientation, neutral), acceleration)
+      ? classify(screenPose(orientation, neutral, screenAngle()), acceleration,
+        { held: activeGesture, sensitivity })
       : null;
 
     neutralSince = gesture === "neutral"
@@ -235,7 +282,7 @@ export function createSensorController({
         pause("Regresa a la posicion neutra");
         filter.reset();
 
-      } else if (now - lastDispatch >= TIMING.renewal) {
+      } else if (!manager.isReal() && now - lastDispatch >= TIMING.renewal) {
         const code = defaults[activeGesture]?.[0];
 
         if (!manager.submit("sensors", token, code)) {
@@ -253,7 +300,8 @@ export function createSensorController({
     const detected = filter.update(
       gesture,
       now,
-      acceleration?.time
+      acceleration?.time,
+      gesture === "shakeSide" ? Math.sign(acceleration?.signedX ?? 0) : Math.sign(acceleration?.signedY ?? 0)
     );
 
     if (detected) {
@@ -351,25 +399,16 @@ export function createSensorController({
 
     release("Recalibrando");
 
-    const now = performance.now();
-
-    neutral = fresh(orientation, now)
-      ? calibrate(
-          history.filter(sample =>
-            now - sample.time < TIMING.history
-          )
-        )
-      : null;
-
+    calibrationStarted = performance.now();
+    calibrationProgress = 0;
+    history = [];
+    neutral = null;
     neutralSince = null;
-
-    message = neutral
-      ? "Posicion neutral calibrada"
-      : "Manten el telefono quieto e intenta nuevamente";
+    message = "Mantén el teléfono inmóvil.";
 
     publish();
 
-    return Boolean(neutral);
+    return true;
   }
 
   function hold() {
@@ -417,6 +456,8 @@ export function createSensorController({
     neutral = null;
     neutralSince = null;
     history = [];
+    calibrationStarted = null;
+    calibrationProgress = 0;
     orientation = null;
     motion = null;
     gravity = null;
@@ -442,6 +483,7 @@ export function createSensorController({
     );
 
     motionAvailable = false;
+    receivedMotion = false;
 
     invalidate(reason);
   }
@@ -452,6 +494,12 @@ export function createSensorController({
     hold,
     release,
     invalidate,
+    setSensitivity(value) {
+      if (![0, -3, 4].includes(value)) return;
+      release("Sensibilidad actualizada. Vuelve a neutro.");
+      neutralSince = null;
+      sensitivity = value;
+    },
     close,
     publish
   };

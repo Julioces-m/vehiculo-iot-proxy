@@ -79,6 +79,7 @@ export function bindModalityPanel(manager, {
 
     const auxiliary = selected !== "manual" && available;
     get("auxiliary-stop").hidden = !auxiliary;
+    get("auxiliary-feedback").hidden = !auxiliary || demo;
 
     const controlView =
       document.querySelector('[data-view="control"]');
@@ -125,6 +126,7 @@ export function bindModalityPanel(manager, {
 
   function renderVision(state) {
     get("vision-hands").textContent = state.hands;
+    get("vision-gesture").textContent = state.gesture + " · " + Math.round(state.confidence * 100) + "%";
 
     get("vision-command").textContent =
       state.command || "DETENER";
@@ -138,11 +140,6 @@ export function bindModalityPanel(manager, {
       (state.armed ? "ARMADO - " : "DESARMADO - ") +
       state.message;
 
-    get("vision-diagnostics").textContent =
-      Array.isArray(state.diagnostics)
-        ? state.diagnostics.join("\n")
-        : String(state.diagnostics?.text ?? "");
-
     get("vision-start").disabled =
       state.running || state.starting;
 
@@ -151,7 +148,7 @@ export function bindModalityPanel(manager, {
 
     get("vision-arm").disabled =
       !state.running ||
-      !state.calibrated ||
+      !state.armable ||
       state.armed;
 
     get("vision-close").disabled =
@@ -220,6 +217,8 @@ export function bindModalityPanel(manager, {
         });
       }
 
+      controller.setGroup(get("vision-group").value);
+      controller.setConfidence(Number(get("vision-confidence").value));
       await controller.start();
 
     } catch (error) {
@@ -249,6 +248,8 @@ export function bindModalityPanel(manager, {
     "click",
     () => controller?.calibrate()
   );
+  get("vision-group").addEventListener("change", event => controller?.setGroup(event.target.value));
+  get("vision-confidence").addEventListener("change", event => controller?.setConfidence(Number(event.target.value)));
 
   get("vision-arm").addEventListener("click", () => {
     if (
@@ -272,6 +273,8 @@ export function bindModalityPanel(manager, {
   document.addEventListener(
     "modality:interrupt",
     event => {
+      // El permiso de cámara puede quitarle temporalmente el foco a la pestaña.
+      if (event.detail?.preserveSetup && selected === "vision" && loading) return;
       selectManual(
         event.detail?.reason || "Control interrumpido"
       );

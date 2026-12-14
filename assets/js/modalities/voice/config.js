@@ -23,17 +23,71 @@ export function normalize(value) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
 }
 
+const STOP_WORDS = new Set(["detente", "deten", "deten todo", "alto", "stop", "detener",
+  "para", "parate", "para todo", "quedate quieta", "cancela todo", "deten el vehiculo"]);
+
+export function voicePhrase(text) {
+  return normalize(text).replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim()
+    .replace(/^excavadora(?: |$)/, "").replace(/^por favor /, "").replace(/ por favor$/, "");
+}
+
+export function isVoiceStop(text) {
+  return STOP_WORDS.has(voicePhrase(text));
+}
+
+export function isUnsafeInstruction(text) {
+  const phrase = voicePhrase(text).replace(/(?:lo )?contrario de (?:la )?(izquierda|derecha)/g, "$1");
+  const actions = phrase.match(/\b(avanza|retrocede|gira|sube|baja|abre|cierra|prende|enciende|activa|detente)\b/g);
+  return /\b(no|nunca|jamas|tampoco|despues|luego|pero|aunque|o|y|ni|sin|evita|impide|prohibido)\b/u.test(phrase) ||
+    (actions?.length ?? 0) > 1 ||
+    /\p{L}\s*[,;.]\s*\p{L}/u.test(normalize(text)
+      .replace(/^excavadora\s*,/u, "").replace(/,\s*por favor/u, ""));
+}
+
 export function localProposal(text, catalog) {
-  let phrase = normalize(text).replace(/[.!]+$/, "").replace(/^¡/, "")
-    .replace(/^por favor /, "").replace(/, por favor$/, "");
+  let phrase = voicePhrase(text);
   const match = / (?:por|durante) (\d{1,5} (?:ms|milisegundos)|medio segundo|(?:1|un) segundo)$/.exec(phrase);
   const duration = match ? (
     match[1] === "medio segundo" ? 500 : /^(1|un) segundo$/.test(match[1]) ? 1000 : Number.parseInt(match[1], 10)
   ) : 500;
   if (match) phrase = phrase.slice(0, match.index);
-  const command = catalog.find(row => [row.nombre.replaceAll("_", " "), ...row.frases].some(p => normalize(p) === phrase));
-  if (!command || duration < 500 || duration > 1000) throw new Error("Escribe una sola instrucción explícita del catálogo.");
+  if (isUnsafeInstruction(phrase) || /\b(?:por|durante) (?:\d|un\b|medio\b|dos\b|tres\b|diez\b)/.test(phrase) ||
+      duration < 500 || duration > 1000) {
+    const error = new Error("La instrucción es negativa, ambigua o excede el tiempo permitido.");
+    error.unsafe = true;
+    throw error;
+  }
+  phrase = phrase.replace(/(?:lo )?contrario de (?:la )?(izquierda|derecha)/g,
+    (_, side) => side === "derecha" ? "izquierda" : "derecha");
+  const direction = /^(?:gira|girar|dobla|doblar|voltea) (?:hacia |a )?(?:la )?(izquierda|derecha)$/.exec(phrase);
+  const number = direction ? (direction[1] === "izquierda" ? 3 : 4)
+    : STOP_WORDS.has(phrase) ? 11 : undefined;
+  const command = catalog.find(row => row.codigo === number ||
+    [row.nombre.replaceAll("_", " "), ...row.frases].some(p => normalize(p) === phrase));
+  if (!command) throw new Error("Escribe una sola instrucción explícita del catálogo.");
   return {valido: true, transcripcion: text, codigo: command.nombre, duracion_ms: duration};
+}
+
+export async function resolveVoiceInstruction(input, catalog, fallback) {
+  if (input.text) {
+    try {
+      return localProposal(input.text, catalog);
+    } catch (error) {
+      if (error.unsafe) throw error;
+    }
+  }
+  const result = await fallback();
+  const text = input.text ?? result?.transcripcion;
+  if (typeof text !== "string" || isUnsafeInstruction(text) ||
+      (input.text && voicePhrase(text) !== voicePhrase(result?.transcripcion ?? ""))) {
+    throw new Error("La transcripción es ambigua o cambió durante la interpretación.");
+  }
+  try {
+    return localProposal(text, catalog);
+  } catch (error) {
+    if (error.unsafe) throw error;
+  }
+  return result;
 }
 
 export function activeCatalog(rows, base, vehicle) {

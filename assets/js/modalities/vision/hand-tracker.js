@@ -11,9 +11,9 @@ export class HandTracker {
       baseOptions: { modelAssetPath: CONFIG.mediapipe.modelPath, delegate: "GPU" },
       runningMode: "VIDEO",
       numHands: CONFIG.mediapipe.numHands,
-      minHandDetectionConfidence: 0.5,
-      minHandPresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5
+      minHandDetectionConfidence: CONFIG.mediapipe.detectionConfidence,
+      minHandPresenceConfidence: CONFIG.mediapipe.detectionConfidence,
+      minTrackingConfidence: CONFIG.mediapipe.trackingConfidence
     };
     try {
       this.landmarker = await HandLandmarker.createFromOptions(vision, options);

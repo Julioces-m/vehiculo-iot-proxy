@@ -1,4 +1,5 @@
 import {spokenText, splitWake} from "./wake-word-manager.js";
+import { isUnsafeInstruction, isVoiceStop } from "./config.js";
 
 export const CONVERSATION = Object.freeze({
   OFF: "DESACTIVADO", LISTEN: "ESCUCHANDO", WAKE: "ACTIVADO", CAPTURE: "CAPTURANDO",
@@ -6,9 +7,8 @@ export const CONVERSATION = Object.freeze({
   SPEAK: "RESPONDIENDO", CANCELED: "CANCELADO", ERROR: "ERROR", STOP: "DETENER",
 });
 
-const STOP = new Set(["detente", "alto", "stop", "detener", "para", "quedate quieta"]);
 const YES = new Set(["confirmar", "si confirmar", "confirmo el movimiento"]);
-const CANCEL = new Set(["cancelar", "no cancelar", "cancela el movimiento"]);
+const CANCEL = new Set(["cancelar", "no", "no confirmo", "cancela el movimiento"]);
 const INFO = new Set(["que puedes hacer", "que haces", "ayuda", "cuales son los comandos", "como funciona"]);
 const ACTION = Object.freeze({
   AVANZAR: "avanzar", RETROCEDER: "retroceder", GIRAR_IZQUIERDA: "girar a la izquierda",
@@ -19,18 +19,15 @@ const ACTION = Object.freeze({
 
 export class Conversation {
   constructor({propose, command, speech, chat, show, recognition, audio, fault,
-    canSuggest, connectedAI, now = () => performance.now(), defer = (fn, ms) => setTimeout(fn, ms),
+    canSuggest, now = () => performance.now(), defer = (fn, ms) => setTimeout(fn, ms),
     clear = timer => clearTimeout(timer), instructionMs = 7000, confirmationMs = 10000}) {
-    Object.assign(this, {propose, command, speech, chat, show, recognition, audio, fault, canSuggest, connectedAI,
+    Object.assign(this, {propose, command, speech, chat, show, recognition, audio, fault, canSuggest,
       now, defer, clear, instructionMs, confirmationMs});
     this.state = CONVERSATION.OFF;
     this.enabled = false;
     this.epoch = 0;
     this.timer = null;
-    this.waitTimer = null;
-    this.cancelWait = null;
     this.proposal = null;
-    this.clip = null;
   }
 
   start(keyword, continuous) {
@@ -50,13 +47,9 @@ export class Conversation {
   invalidate() {
     this.epoch++;
     this.clear(this.timer);
-    this.cancelWait?.();
-    this.cancelWait = null;
-    this.clear(this.waitTimer);
     this.audio.cancelSegment();
     this.speech.cancel();
     this.proposal = null;
-    this.clip = null;
     this.deadline = 0;
     return this.epoch;
   }
@@ -72,12 +65,16 @@ export class Conversation {
   ready() {
     this.clear(this.timer);
     this.audio.cancelSegment();
-    this.clip = null;
     this.status(this.continuous ? CONVERSATION.LISTEN : CONVERSATION.WAKE);
   }
 
   async reply(message, after, ticket = this.epoch) {
     this.chat("Asistente", message);
+    if (this.continuous) {
+      if (ticket !== this.epoch || !this.enabled) return false;
+      after();
+      return true;
+    }
     this.recognition.pause();
     this.status(CONVERSATION.SPEAK);
     await this.speech.speak(message);
@@ -89,7 +86,6 @@ export class Conversation {
 
   waiting() {
     this.status(CONVERSATION.WAKE);
-    this.clip = this.audio.segment();
     this.clear(this.timer);
     this.timer = this.defer(() => {
       this.chat("Asistente", "No detecté una instrucción a tiempo.");
@@ -111,33 +107,10 @@ export class Conversation {
     await this.interpret({audio: input.blob});
   }
 
-  async takeSegment(segment) {
-    const bounded = new Promise(resolve => {
-      this.cancelWait = () => resolve(null);
-      this.waitTimer = this.defer(this.cancelWait, 1400);
-    });
-    const result = await Promise.race([segment, bounded]);
-    this.clear(this.waitTimer);
-    this.cancelWait = null;
-    return result;
-  }
-
-  async interpret(input, segment = null) {
+  async interpret(input) {
     const ticket = ++this.epoch;
-    const received = this.now();
     this.clear(this.timer);
     if (input.text) this.chat("Tú", input.text);
-    this.status(segment ? CONVERSATION.CAPTURE : CONVERSATION.THINK);
-    if (segment) {
-      const recorded = await this.takeSegment(segment);
-      if (ticket !== this.epoch) return;
-      if (recorded?.blob && (recorded.at === undefined || recorded.at >= received - 450)) input.audio = recorded.blob;
-      if (recorded?.issue && !recorded.issue.startsWith("No se detectó voz")) {
-        this.audio.cancelSegment();
-        await this.reply(recorded.issue, () => this.ready(), ticket);
-        return;
-      }
-    }
     this.audio.cancelSegment();
     this.status(CONVERSATION.THINK);
     const outcome = await this.propose(input);
@@ -151,6 +124,7 @@ export class Conversation {
       await this.reply(outcome?.message || "No identifiqué una instrucción válida.", () => this.ready(), ticket);
       return;
     }
+    if (proposal.number === 11) return this.stop();
     if (!input.text) this.chat("Tú", proposal.transcripcion);
     this.proposal = proposal;
     await this.reply("¿Confirmas " + ACTION[proposal.codigo] + "?", () => {
@@ -206,10 +180,10 @@ export class Conversation {
   }
 
   async receive(text) {
-    if (!this.enabled || !this.continuous || this.state === CONVERSATION.SPEAK) return;
+    if (!this.enabled || !this.continuous) return;
     const triggered = splitWake(text, this.keyword);
     const words = triggered ?? spokenText(text);
-    if (STOP.has(words)) {
+    if (isVoiceStop(words)) {
       if (this.state === CONVERSATION.STOP) return;
       this.chat("Tú", words);
       return this.stop();
@@ -222,7 +196,7 @@ export class Conversation {
         this.chat("Tú", words);
         return YES.has(explicit) ? this.confirm() : this.cancel();
       }
-      if (!this.canSuggest(words) && triggered === null) return;
+      if (!this.canSuggest(words) && !isUnsafeInstruction(words) && triggered === null) return;
       this.invalidate();
       this.command.disarm("Propuesta anterior invalidada.");
       this.ready();
@@ -236,13 +210,6 @@ export class Conversation {
       this.clear(this.timer);
       return this.reply("Puedo interpretar los comandos de la excavadora y ejecutarlos tras tu confirmación. Di confirmar, cancelar o detente.", () => this.ready());
     }
-    if (!this.canSuggest(words)) {
-      this.audio.cancelSegment();
-      this.clear(this.timer);
-      this.chat("Tú", words);
-      return this.reply("No identifiqué una sola instrucción del catálogo.", () => this.ready());
-    }
-    const segment = triggered === null && this.connectedAI() ? this.clip : null;
-    return this.interpret({text: words}, segment);
+    return this.interpret({text: words});
   }
 }

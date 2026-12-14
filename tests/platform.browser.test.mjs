@@ -505,6 +505,24 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: 90000 
   });
 
 
+  await t.test("Un fallo de visión y un cambio de foco al abrir preservan ruta, sesión y conexión", async () => {
+    const before = await js(movements);
+    const pageIdentity = await js("[performance.timeOrigin, location.hash]");
+    await js("document.querySelector('#modality-vision').click()");
+    await wait("!document.querySelector('#vision-start').disabled");
+    for (let i = 0; i < 2; i++) {
+      await js("document.querySelector('#vision-start').click(); window.dispatchEvent(new Event('blur'))");
+      assert.equal(await js("document.querySelector('#modality-vision').getAttribute('aria-pressed')"), "true");
+      await wait("!document.querySelector('#vision-start').disabled");
+    }
+    assert.equal(await js(currentView), "control");
+    assert.equal(await js(visible), true);
+    assert.equal(await js(openSockets), 1);
+    assert.deepEqual(await js("[performance.timeOrigin, location.hash]"), pageIdentity);
+    assert.equal(await js(movements), before);
+    await js("document.querySelector('#modality-manual').click()");
+  });
+
   await t.test("Recarga, cancelación de consultas anteriores y revocación del vehículo", async () => {
     await navigate("#/monitoreo");
     await send("Page.reload");

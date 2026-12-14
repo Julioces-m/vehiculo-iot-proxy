@@ -2,78 +2,103 @@ import { CONFIG } from "./config.js";
 
 export class CameraController {
   stream = null;
-  animationId = null;
   running = false;
+  starting = false;
+  generation = 0;
 
   constructor(video) {
     this.video = video;
   }
 
   async start(onFrame, onError) {
-    if (this.running) return;
+    if (this.running || this.starting) return false;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("La cámara requiere HTTPS o localhost.");
 
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: "user",
-        width: { ideal: CONFIG.camera.width },
-        height: { ideal: CONFIG.camera.height }
-      }
-    });
-    this.video.srcObject = this.stream;
-    const fail = error => {
-      this.stop();
-      onError(error);
-    };
+    const generation = ++this.generation;
+    this.starting = true;
     try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: "user",
+          width: { ideal: CONFIG.camera.width },
+          height: { ideal: CONFIG.camera.height }
+        }
+      });
+      if (generation !== this.generation) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+
+      this.stream = stream;
+      this.video.srcObject = stream;
       await this.video.play();
-      if (this.stream.getVideoTracks().some(track => track.readyState === "ended")) {
+      if (generation !== this.generation) return false;
+      const tracks = stream.getVideoTracks();
+      if (!tracks.length || tracks.some(track => track.readyState === "ended")) {
         throw new Error("La cámara dejó de entregar video.");
       }
+
+      const fail = error => {
+        if (generation !== this.generation) return;
+        this.stop();
+        onError(error);
+      };
+      this.trackEnded = () => fail(new Error("Se perdió el acceso a la cámara."));
+      tracks.forEach(track => track.addEventListener("ended", this.trackEnded));
+      this.running = true;
+      this.startLoop(onFrame, fail, generation);
+      return true;
     } catch (error) {
+      if (generation !== this.generation) return false;
       this.stop();
       throw error;
+    } finally {
+      if (generation === this.generation) this.starting = false;
     }
+  }
 
-    this.running = true;
-    for (const track of this.stream.getVideoTracks()) {
-      track.addEventListener("ended", () => {
-        if (this.running && this.stream?.getTracks().includes(track)) {
-          fail(new Error("Se perdió el acceso a la cámara."));
-        }
-      }, { once: true });
-    }
-
+  startLoop(onFrame, fail, generation) {
+    const video = this.video;
+    const videoFrames = typeof video.requestVideoFrameCallback === "function";
+    const schedule = callback => videoFrames ? video.requestVideoFrameCallback(callback) : requestAnimationFrame(callback);
+    this.cancelFrame = id => videoFrames ? video.cancelVideoFrameCallback(id) : cancelAnimationFrame(id);
     let lastVideoTime = -1;
-    let lastInferenceTime = -Infinity;
-    const frameInterval = 1000 / CONFIG.camera.targetFps;
-    const loop = now => {
-      if (!this.running) return;
-      if (this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
-          this.video.currentTime !== lastVideoTime && now - lastInferenceTime >= frameInterval) {
-        lastVideoTime = this.video.currentTime;
-        lastInferenceTime = now;
+    let nextInference = 0;
+    const loop = (now, frame) => {
+      if (generation !== this.generation || !this.running) return;
+      const videoTime = frame?.mediaTime ?? video.currentTime;
+      if (video.readyState >= 2 && videoTime !== lastVideoTime && now >= nextInference) {
+        lastVideoTime = videoTime;
         try {
-          onFrame(this.video, performance.now());
+          const started = performance.now();
+          onFrame(video, started);
+          nextInference = now + Math.max(1000 / CONFIG.camera.targetFps,
+            Math.min(90, 2 * (performance.now() - started)));
         } catch (error) {
           fail(error);
           return;
         }
       }
-      if (this.running) this.animationId = requestAnimationFrame(loop);
+      if (generation === this.generation && this.running) this.frameId = schedule(loop);
     };
-    this.animationId = requestAnimationFrame(loop);
+    this.frameId = schedule(loop);
   }
 
   stop() {
+    this.generation++;
+    this.starting = false;
     this.running = false;
-    cancelAnimationFrame(this.animationId);
-    this.animationId = null;
-    this.stream?.getTracks().forEach(track => track.stop());
+    if (this.frameId !== undefined) this.cancelFrame(this.frameId);
+    this.frameId = undefined;
+    const stream = this.stream;
     this.stream = null;
-    this.video.pause();
-    this.video.srcObject = null;
+    if (!stream) return;
+    stream.getVideoTracks().forEach(track => track.removeEventListener("ended", this.trackEnded));
+    stream.getTracks().forEach(track => track.stop());
+    if (this.video.srcObject === stream) {
+      this.video.pause();
+      this.video.srcObject = null;
+    }
   }
 }
-

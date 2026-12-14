@@ -35,6 +35,8 @@ export function bindSensorPanel({ manager, isSelected }) {
             acceleration.z
           ).toFixed(1) + " m/s²"
         : "—";
+    get("sensor-rotation").textContent = Number.isFinite(acceleration?.rotation)
+      ? Math.round(acceleration.rotation) + " °/s" : "—";
 
     get("sensor-command").textContent =
       state.command;
@@ -45,7 +47,7 @@ export function bindSensorPanel({ manager, isSelected }) {
     get("sensor-calibration").textContent =
       state.calibrated
         ? "Referencia neutral lista"
-        : "Pendiente";
+        : state.calibrating ? state.calibrationProgress + "%" : "Pendiente";
 
     get("sensor-state").textContent =
       state.message;
@@ -66,7 +68,7 @@ export function bindSensorPanel({ manager, isSelected }) {
       state.enabled || state.starting;
 
     get("sensor-calibrate").disabled =
-      !state.enabled || !pose || state.held;
+      !state.enabled || !pose || state.calibrating;
 
     get("sensor-close").disabled =
       !state.enabled && !state.starting;
@@ -116,6 +118,8 @@ export function bindSensorPanel({ manager, isSelected }) {
       if (isSelected()) controller.calibrate();
     }
   );
+  get("sensor-sensitivity").addEventListener("change", event =>
+    controller.setSensitivity(Number(event.target.value)));
 
   hold.addEventListener("pointerdown", event => {
     if (
@@ -181,16 +185,13 @@ export function bindSensorPanel({ manager, isSelected }) {
     if (isSelected()) release("Red desconectada");
   });
 
-  screen.orientation?.addEventListener(
-    "change", () => {
-      if (isSelected()) {
-        release("Cambio de orientacion");
-        controller.invalidate(
-          "Calibra nuevamente el telefono"
-        );
-      }
-    }
-  );
+  function rotated() {
+    if (!isSelected()) return;
+    release("Cambio de orientación");
+    controller.invalidate("Calibra nuevamente el teléfono");
+  }
+  if (screen.orientation?.addEventListener) screen.orientation.addEventListener("change", rotated);
+  else window.addEventListener("orientationchange", rotated);
 
   function close(reason = "Modalidad cerrada") {
     release(reason);

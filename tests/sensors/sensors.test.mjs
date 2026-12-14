@@ -6,8 +6,36 @@ import {
   classify,
   GestureFilter,
   relative,
+  screenPose,
+  smoothOrientation,
   defaults
 } from "../../assets/js/modalities/sensors/sensors.js";
+
+test("Suaviza ruido circular y descarta saltos de orientación", () => {
+  const start = { yaw: 179, pitch: 0, roll: 0 };
+  const next = smoothOrientation(start, { yaw: -179, pitch: 4, roll: -2 });
+  assert.ok(next.yaw > 179 && next.pitch > 1 && next.pitch < 2);
+  assert.equal(smoothOrientation(start, {yaw: 0, pitch: 0, roll: 0}), null);
+});
+
+test("La misma inclinación se compensa al girar la pantalla y aplica histéresis", () => {
+  const neutral = {pitch: 0, roll: 0, yaw: 0};
+  assert.equal(classify(screenPose({pitch: 27, roll: 0, yaw: 0}, neutral, 90)), "right");
+  const tilt = {pitch: 19, roll: 0, yaw: 0};
+  assert.equal(classify(tilt), null);
+  assert.equal(classify(tilt, null, {held: "forward"}), "forward");
+  assert.equal(classify(tilt, null, {sensitivity: -3}), "forward");
+});
+
+test("Una sacudida requiere invertir la aceleración en lugar de sostener un pico", () => {
+  const filter = new GestureFilter();
+  filter.update("neutral", 0);
+  filter.update("neutral", 250);
+  assert.equal(filter.update("shakeSide", 300, 300, 1), null);
+  assert.equal(filter.update("shakeSide", 325, 325, 1), null);
+  assert.equal(filter.update(null, 360), null);
+  assert.equal(filter.update("shakeSide", 390, 390, -1), "shakeSide");
+});
 
 test("Calibracion circular atravesando 360 grados", () => {
   const samples = [358, 359, 0, 1].map(

@@ -146,6 +146,7 @@
 
           <button type="button" id="auxiliary-stop" class="btn btn-danger"
                   data-command="11" hidden>DETENER</button>
+          <p id="auxiliary-feedback" class="microcopy" role="status" hidden></p>
 
           <section id="vision-panel" hidden
                    aria-labelledby="vision-title">
@@ -200,10 +201,26 @@
               </div>
 
               <div>
+                <label for="vision-group">Grupo de comandos</label>
+                <select id="vision-group" class="form-select">
+                  <option value="drive">Desplazamiento</option>
+                  <option value="arm">Brazo y pala</option>
+                  <option value="auxiliary">Luz y sonido</option>
+                </select>
+                <label for="vision-confidence">Confianza mínima del gesto</label>
+                <select id="vision-confidence" class="form-select">
+                  <option value="0.76">76 %</option>
+                  <option value="0.8" selected>80 %</option>
+                  <option value="0.86">86 %</option>
+                </select>
                 <dl class="vision-readout">
                   <div>
                     <dt>Manos detectadas</dt>
                     <dd id="vision-hands">0</dd>
+                  </div>
+                  <div>
+                    <dt>Gesto y confianza estimada</dt>
+                    <dd id="vision-gesture">Sin gesto</dd>
                   </div>
 
                   <div>
@@ -227,9 +244,19 @@
 
             </div>
 
-            <details class="vision-diagnostics">
-              <summary>Diagnostico de gestos</summary>
-              <pre id="vision-diagnostics"></pre>
+            <details>
+              <summary>Guía de gestos</summary>
+              <p>Muestra una sola mano completa. Abre la palma con el pulgar separado para
+                calibrar, volver a neutro o detener. Cierra el puño para detener.</p>
+              <table class="table table-sm">
+                <thead><tr><th>Dedos extendidos</th><th>Desplazamiento</th><th>Brazo y pala</th><th>Auxiliares</th></tr></thead>
+                <tbody>
+                  <tr><td>Índice</td><td>Avanzar</td><td>Subir brazo</td><td>Luz</td></tr>
+                  <tr><td>Índice y medio</td><td>Retroceder</td><td>Bajar brazo</td><td>Sonido</td></tr>
+                  <tr><td>Índice, medio y anular</td><td>Izquierda</td><td>Abrir pala</td><td>Detener</td></tr>
+                  <tr><td>Cuatro dedos, pulgar plegado</td><td>Derecha</td><td>Cerrar pala</td><td>Detener</td></tr>
+                </tbody>
+              </table>
             </details>
 
           </section>
@@ -288,6 +315,10 @@
                   <small>Aceleracion</small>
                   <strong id="sensor-acceleration">--</strong>
                 </div>
+                <div class="sensor-reading">
+                  <span>Velocidad de rotación</span>
+                  <strong id="sensor-rotation">—</strong>
+                </div>
 
                 <div class="sensor-reading">
                   <small>Calibracion</small>
@@ -311,6 +342,12 @@
             </p>
 
             <div class="sensor-actions">
+              <label for="sensor-sensitivity">Sensibilidad</label>
+              <select id="sensor-sensitivity" class="form-select">
+                <option value="-3">Alta</option>
+                <option value="0" selected>Normal</option>
+                <option value="4">Baja</option>
+              </select>
 
               <button type="button"
                       class="btn btn-outline-warning"

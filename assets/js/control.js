@@ -127,7 +127,9 @@ export function createControl(api, { confirmMovement, onDenied }) {
       (selectedModality === "manual" || auxiliaryAvailable());
   }
 
-  function disarm(reason = "Control REAL desarmado", { closeAuxiliary = true, forceStop = false } = {}) {
+  function disarm(reason = "Control REAL desarmado", {
+    closeAuxiliary = true, forceStop = false, preserveSetup = false
+  } = {}) {
     const wasLive = armed || armPending;
 
     armed = false;
@@ -152,7 +154,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
       }
 
       joystick.stop();
-      if (closeAuxiliary) releaseAuxiliary(reason);
+      if (closeAuxiliary) releaseAuxiliary(reason, preserveSetup);
       tell("command-feedback", reason);
     }
 
@@ -285,7 +287,10 @@ export function createControl(api, { confirmMovement, onDenied }) {
     }
   }
 
-  const tell = (id, text) => { get(id).textContent = text; };
+  const tell = (id, text) => {
+    get(id).textContent = text;
+    if (id === "command-feedback") get("auxiliary-feedback").textContent = text;
+  };
   const company = () => current?.vehicle.id_empresa;
   const allowed = permission => hasPermission(current?.user, permission, company());
 
@@ -492,14 +497,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
     return pulse.stopping;
   }
 
-  function releaseAuxiliary(reason) {
+  function releaseAuxiliary(reason, preserveSetup = false) {
     if (inputManager.isBusy()) {
       inputManager.release(reason);
     }
 
     document.dispatchEvent(
       new CustomEvent("modality:interrupt", {
-        detail: { reason }
+        detail: { reason, preserveSetup }
       })
     );
   }
@@ -817,7 +822,7 @@ export function createControl(api, { confirmMovement, onDenied }) {
           const accepted = response?.status === "ok";
           tell("command-accepted", accepted ? command.nombre : "Respuesta no reconocida");
           tell("command-reported", confirmed ? event.comando || command.nombre : "Sin confirmación");
-          tell("command-feedback", confirmed ? "El dispositivo reportó la ejecución."
+          tell("command-feedback", confirmed ? "Confirmado por el dispositivo · " + command.nombre
             : accepted ? "La API aceptó la orden. Falta confirmación del dispositivo." : "La API no confirmó que aceptó la orden.");
         }
       } catch (error) {
@@ -968,13 +973,14 @@ export function createControl(api, { confirmMovement, onDenied }) {
     setContext(current, "", true);
   });
 
-  function interruptAll() {
+  function interruptAll(event) {
     cancelLocalDemo();
+    const preserveSetup = event?.type === "blur" && !inputManager.isBusy();
 
     if (!isDemo()) {
-      disarm("Interaccion interrumpida. REAL desarmado.");
+      disarm("Interaccion interrumpida. REAL desarmado.", { preserveSetup });
     } else {
-      releaseAuxiliary("Interaccion interrumpida");
+      releaseAuxiliary("Interaccion interrumpida", preserveSetup);
       joystick.stop();
     }
   }

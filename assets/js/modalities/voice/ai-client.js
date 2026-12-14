@@ -17,5 +17,5 @@ export async function interpret(config, token, input, signal, fetchJSON = reques
   }
   return fetchJSON(config.ai + "/voice/interpret", {
     method: "POST", headers: {Authorization: "Bearer " + token}, body: form, signal,
-  }, 35000);
+  }, 8000);
 }

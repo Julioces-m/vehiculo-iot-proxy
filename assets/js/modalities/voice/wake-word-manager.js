@@ -60,6 +60,7 @@ export class WakeWordManager {
     recognizer.continuous = true;
     recognizer.interimResults = true;
     recognizer.maxAlternatives = 1;
+    const consumed = new Set();
     if ("processLocally" in recognizer) recognizer.processLocally = session.mode === "local";
     recognizer.onstart = () => {
       if (this.recognition !== recognizer) return;
@@ -74,6 +75,13 @@ export class WakeWordManager {
         const text = result[0]?.transcript?.trim();
         if (!text) continue;
         if (result.isFinal) {
+          if (consumed.has(i)) continue;
+          consumed.add(i);
+          const phrase = spokenText(text);
+          const now = performance.now();
+          if (session.lastPhrase === phrase && now - session.lastFinal < 650) continue;
+          session.lastPhrase = phrase;
+          session.lastFinal = now;
           session.failures = 0;
           session.networkFailures = 0;
           this.final(text);

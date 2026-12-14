@@ -4,7 +4,7 @@ import { AssistantSpeech } from "./speech-synthesis.js";
 import { Conversation, CONVERSATION } from "./conversation.js";
 import { TwinVoiceCommand } from "./twin-voice-command.js";
 import { interpret } from "./ai-client.js";
-import { localProposal } from "./config.js";
+import { localProposal, resolveVoiceInstruction } from "./config.js";
 
 const AI_URL =
   "https://52.202.106.94/practica-5-3-ai";
@@ -157,85 +157,55 @@ export function createVoiceController({
 
     await command.interpret(async signal => {
       try {
-        const context = getContext();
+        return await resolveVoiceInstruction(input, catalog, async () => {
+          const context = getContext();
 
-        if (!context) {
-          throw new Error(
-            "Selecciona un vehiculo autorizado"
-          );
-        }
-
-        const token = await context.getToken();
-
-        signal.throwIfAborted();
-
-        if (
-          !allowed() ||
-          getContext()?.identity !== context.identity
-        ) {
-          throw new Error(
-            "El contexto del vehiculo cambio"
-          );
-        }
-
-        message = "Interpretando con " + provider;
-        publish();
-
-        const result = await interpret({
-          ai: AI_URL,
-          provider,
-          vehicle: context.vehicle,
-          company: context.company
-        }, token, input, signal);
-
-        signal.throwIfAborted();
-
-        if (
-          !allowed() ||
-          getContext()?.identity !== context.identity
-        ) {
-          throw new Error(
-            "La autorizacion dejo de estar vigente"
-          );
-        }
-
-        const checked = localProposal(
-          result.transcripcion,
-          authorizedCatalog()
-        );
-
-        if (
-          checked.codigo !== result.codigo ||
-          checked.duracion_ms !== result.duracion_ms
-        ) {
-          throw new Error(
-            "La interpretacion no coincide con el catalogo"
-          );
-        }
-
-        if (input.text) {
-          const original = localProposal(
-            input.text,
-            authorizedCatalog()
-          );
-
-          if (
-            original.codigo !== result.codigo ||
-            original.duracion_ms !== result.duracion_ms
-          ) {
+          if (!context) {
             throw new Error(
-              "La instruccion y la respuesta no coinciden"
+              "Selecciona un vehiculo autorizado"
             );
           }
-        }
 
-        return result;
+          const token = await context.getToken();
+
+          signal.throwIfAborted();
+
+          if (
+            !allowed() ||
+            getContext()?.identity !== context.identity
+          ) {
+            throw new Error(
+              "El contexto del vehiculo cambio"
+            );
+          }
+
+          message = "Interpretando con " + provider;
+          publish();
+
+          const result = await interpret({
+            ai: AI_URL,
+            provider,
+            vehicle: context.vehicle,
+            company: context.company
+          }, token, input, signal);
+
+          signal.throwIfAborted();
+
+          if (
+            !allowed() ||
+            getContext()?.identity !== context.identity
+          ) {
+            throw new Error(
+              "La autorizacion dejo de estar vigente"
+            );
+          }
+          return result;
+        });
 
       } catch (error) {
         failure = {
           message: error.message,
-          critical: [401, 403, 429, 502, 503, 504]
-            .includes(error.status)
+          critical: [401, 403].includes(error.status)
         };
 
         throw error;
@@ -265,8 +235,6 @@ export function createVoiceController({
       speak: text => speech.speak(text, settings),
       cancel: () => speech.cancel()
     },
-
-    connectedAI: () => Boolean(getContext()),
 
     canSuggest(text) {
       try {
