@@ -107,3 +107,23 @@ test("Cambiar de direccion exige estabilidad nuevamente", () => {
     "COMMAND"
   );
 });
+
+test("Visión acumula muestras fiables con cadencia irregular y pausa al perder confianza", () => {
+  const stability = createGestureStability({
+    timing: { activationMs: 220, fistMs: 300, trackingLossMs: 500 },
+    sampleGapMs: 200
+  });
+  const good = now => stability.update({code: 1, valid: true, tracked: true, now});
+  assert.equal(good(0).type, "PAUSE");
+  assert.equal(good(115).type, "PAUSE");
+  assert.equal(stability.update({valid: false, tracked: true, uncertainCode: 1, now: 170}).type, "PAUSE");
+  assert.equal(good(220).type, "PAUSE");
+  assert.equal(good(335).type, "COMMAND");
+  assert.equal(stability.update({valid: false, tracked: true, uncertainCode: 1, now: 420}).type, "PAUSE");
+  assert.equal(good(530).type, "PAUSE");
+  assert.equal(good(650).type, "PAUSE");
+  assert.equal(stability.update({valid: true, tracked: true, neutral: true, now: 755}).type, "PAUSE");
+  assert.equal(good(840).type, "PAUSE");
+  assert.equal(good(970).type, "PAUSE");
+  assert.equal(good(1070).type, "COMMAND");
+});

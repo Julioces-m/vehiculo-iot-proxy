@@ -99,12 +99,17 @@ function installFixtures() {
     const movement = path.match(/^\/api\/v1\/estado\/vehiculos\/(\d+)\/movimiento$/);
     if (movement && method === "POST") {
       if (body.comando === 11 && mock.failStop) throw new TypeError("Fallo de parada simulado");
+      const timestamp = new Date().toISOString();
+      if (body.comando !== 11 && mock.holdMovementAck) {
+        await new Promise(resolve => { mock.releaseMovementAck = resolve; });
+        mock.holdMovementAck = false;
+      }
       return json({
         status: "ok",
         data: mock.withoutAck ? { codigo: body.comando } : {
           tipo_evento: "movimiento_individual", vehiculo_id: Number(movement[1]), estado: "ejecutado",
           comando: body.comando === 11 ? "DETENER" : "AVANZAR", codigo: body.comando,
-          id_orden: "orden-rest-" + mock.calls.length, timestamp: new Date().toISOString()
+          id_orden: "orden-rest-" + mock.calls.length, timestamp
         }
       });
     }
@@ -195,7 +200,7 @@ async function staticServer(t) {
               if (delegate === "GPU" && mock.visionFailGPU) throw new Error("GPU de prueba interrumpida");
               mock.visionFrames = (mock.visionFrames ?? 0) + 1;
               return mock.visionLandmarks
-                ? {landmarks: [mock.visionLandmarks], handedness: [[{categoryName: "Right", score: 0.98}]]}
+                ? {landmarks: [mock.visionLandmarks], handedness: [[{categoryName: mock.visionSide ?? "Right", score: mock.visionScore ?? 0.98}]]}
                 : {landmarks: []};
             },
             close: () => { mock.visionClosed = (mock.visionClosed ?? 0) + 1; }
@@ -1098,6 +1103,121 @@ test("Plataforma en navegador con REST y WebSocket simulados", { timeout: proces
     await js("window.dispatchEvent(new Event('focus'))");
     assert.equal(await js("document.querySelector('#real-arm-status').dataset.state"), "ARMADO");
     assert.equal(await js(movements), before);
+  });
+
+  await t.test("Visión REAL envía los diez comandos dos veces con ACK, sin duplicarlos ni desarmar", async () => {
+    await js(`(() => {
+      window.setTestPose = (pose, side = "Right", score = .78) => {
+        mock.visionSide = side;
+        mock.visionScore = score;
+        if (!pose) { mock.visionLandmarks = null; return; }
+        const extended = {index:[0], victory:[0,1], ell:[0], horns:[0,3], thumb:[], fist:[], neutral:[0,1,2,3]}[pose];
+        const points = Array.from({length:21}, () => ({x:.5, y:.7, z:0}));
+        for (let i = 0; i < 4; i++) {
+          const x = .4 + .06*i, j = 5 + 4*i, raised = extended.includes(i);
+          points[j] = {x,y:.56}; points[j+1] = {x,y:.48};
+          points[j+2] = {x,y:raised ? .4 : .53}; points[j+3] = {x,y:raised ? .32 : .59};
+        }
+        points[4] = {x:.44, y:.56};
+        if (pose === "ell") points.splice(1,4,{x:.42,y:.63},{x:.35,y:.60},{x:.28,y:.57},{x:.20,y:.54});
+        if (pose === "thumb") points.splice(1,4,{x:.33,y:.62},{x:.32,y:.52},{x:.31,y:.43},{x:.30,y:.32});
+        mock.visionLandmarks = side === "Left" ? points.map(p => ({...p,x:1-p.x})) : points;
+      };
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        value: async () => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 480;
+          const context = canvas.getContext("2d");
+          const stream = canvas.captureStream(24);
+          const [track] = stream.getVideoTracks();
+          let tick = 0;
+          const timer = setInterval(() => {
+            context.fillStyle = tick++ % 2 ? "navy" : "orange";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+          }, 42);
+          const stop = track.stop.bind(track);
+          track.stop = () => { clearInterval(timer); stop(); };
+          return stream;
+        }
+      });
+      setTestPose("neutral");
+      document.querySelector("#vision-start").click();
+    })()`);
+    const armState = "document.querySelector('#real-arm-status').dataset.state";
+    const arm = "document.querySelector('#vision-arm')";
+    const receipt = "document.querySelector('#vision-movement').textContent";
+    const codes = "mock.calls.filter(call => call.path.endsWith('/movimiento')).map(call => call.body.comando)";
+    const pose = (name, hand, score) => js("setTestPose(" + [name, hand, score].map(value => JSON.stringify(value) ?? "undefined").join(",") + ")");
+    await wait("!" + arm + ".disabled");
+    const before = await js(movements);
+    await pose("index");
+    await delay(350);
+    assert.equal(await js(movements), before);
+    await pose("neutral");
+    await wait("!" + arm + ".disabled");
+    await js(arm + ".click()");
+    const planned = [["index", 1, 5], ["victory", 2, 6], ["ell", 3, 7], ["horns", 4, 8], ["thumb", 9, 10]];
+    const expected = [];
+    for (const side of ["Right", "Left", "Right", "Left"]) {
+      for (const [name, right, left] of planned) {
+        const code = side === "Right" ? right : left;
+        const offset = await js(movements);
+        if (!expected.length) {
+          await pose(name, side, .70);
+          await delay(500);
+          assert.equal(await js(movements), offset);
+          assert.equal(await js(armState), "ARMADO");
+        }
+        await pose(name, side);
+        await wait(codes + ".slice(" + offset + ").includes(" + code + ")");
+        await pose("neutral", side);
+        await wait(receipt + ".includes('y DETENER confirmados')");
+        assert.deepEqual((await js(codes)).slice(offset), [code, 11]);
+        assert.equal(await js(armState), "ARMADO");
+        expected.push(code, 11);
+      }
+    }
+    assert.deepEqual((await js(codes)).slice(before), expected);
+
+    const delayed = await js(movements);
+    await js("mock.holdMovementAck = true");
+    await pose("index");
+    await wait("Boolean(mock.releaseMovementAck)");
+    await pose("neutral");
+    await wait(codes + ".slice(" + delayed + ").includes(11)");
+    await pose("victory");
+    await wait("document.querySelector('#vision-feedback').textContent.includes('Orden bloqueada')");
+    await js("mock.releaseMovementAck()");
+    await wait(receipt + ".includes('y DETENER confirmados')");
+    await delay(350);
+    assert.deepEqual((await js(codes)).slice(delayed), [1, 11]);
+    assert.equal(await js(armState), "ARMADO");
+    await pose("neutral");
+    await delay(160);
+    await pose("victory");
+    await wait(codes + ".slice(" + delayed + ").includes(2)");
+    await pose("fist");
+    await wait(armState + " !== 'ARMADO'");
+    await wait(codes + ".slice(" + delayed + ").length === 4");
+    assert.deepEqual((await js(codes)).slice(delayed), [1, 11, 2, 11]);
+
+    await pose("neutral");
+    await armControl(page);
+    await wait("!" + arm + ".disabled");
+    await js(arm + ".click()");
+    const disconnected = await js(movements);
+    await pose("index");
+    await wait(codes + ".slice(" + disconnected + ").includes(1)");
+    await js("mock.sockets.find(socket => socket.readyState === 1).close(1006)");
+    await wait(armState + " === 'BLOQUEADO'");
+    await wait(codes + ".slice(" + disconnected + ").includes(11)");
+    await wait(openSockets + " === 1");
+    await delay(400);
+    assert.deepEqual((await js(codes)).slice(disconnected), [1, 11]);
+    assert.equal(await js("document.querySelector('#vision-panel').hidden"), false);
+    assert.equal(await js(armState), "DESARMADO");
+    await js("document.querySelector('#vision-close').click(); delete navigator.mediaDevices.getUserMedia");
   });
 
   console.log("Capturas con servicios de prueba: " + folder);

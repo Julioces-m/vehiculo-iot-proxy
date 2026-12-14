@@ -1,23 +1,24 @@
 import { CameraController } from "./camera.js?v=control-movil-v1";
 import { HandTracker } from "./hand-tracker.js?v=control-movil-v1";
 import { distance3D, validateLandmarks } from "./hand-geometry.js";
-import { createGestureStability } from "./gesture-stability.js";
+import { createGestureStability } from "./gesture-stability.js?v=gestos-real-v1";
 import { VisionRenderer } from "./vision-renderer.js?v=control-movil-v1";
-import { classifyStaticHand, resolveHandGestures, smoothLandmarks } from "./static-hand.js?v=control-movil-v1";
+import { classifyStaticHand, resolveHandGestures, smoothLandmarks } from "./static-hand.js?v=gestos-real-v1";
 import { errorName } from "../../control-diagnostics.js";
 import { LOCAL_COMMANDS } from "../../twin-bridge.js";
 
 const NEUTRAL_MS = 300;
 const FRAME_TIMEOUT_MS = 200;
+const MIN_REAL_LATERAL_CONFIDENCE = 0.75;
 const TIMING = { activationMs: 220, fistMs: 300, trackingLossMs: 500 };
 
 export function createVisionController({
   video, canvas, manager, onState = () => {}, log = () => {},
   makeCamera = () => new CameraController(video),
   makeTracker = () => new HandTracker(),
-  renderer = new VisionRenderer(canvas)
+  renderer = new VisionRenderer(canvas), clock = () => performance.now()
 }) {
-  const stability = createGestureStability({ timing: TIMING });
+  const stability = createGestureStability({ timing: TIMING, sampleGapMs: FRAME_TIMEOUT_MS });
   let camera, tracker, startup, token, stableSince, activeCode, lastDispatch, lastFrame;
   let tracks = new Map();
   let samples = 0;
@@ -33,6 +34,7 @@ export function createVisionController({
   let message = "";
   let gesture;
   let detections = [];
+  let transaction;
 
   function publish() {
     onState({
@@ -40,7 +42,7 @@ export function createVisionController({
       starting: Boolean(startup) || status === "Recuperando conexión",
       status,
       armed: token != null,
-      armable: calibrated && stableSince != null && performance.now() - stableSince >= NEUTRAL_MS,
+      armable: calibrated && stableSince != null && clock() - stableSince >= NEUTRAL_MS,
       calibrated,
       collecting,
       calibration: collecting ? "Mantén la palma abierta" : null,
@@ -48,7 +50,7 @@ export function createVisionController({
       gesture: gesture?.label ?? "Sin gesto",
       confidence: gesture?.confidence ?? 0,
       command: LOCAL_COMMANDS[gesture?.code] ?? "DETENER",
-      movement: activeCode == null ? "En pausa" : LOCAL_COMMANDS[activeCode],
+      movement: transaction?.label ?? (activeCode == null ? "En pausa" : LOCAL_COMMANDS[activeCode]),
       message,
       diagnostics: [
         "Modelo: " + (tracker?.delegate ?? "sin delegado") + " · " + phase,
@@ -96,6 +98,48 @@ export function createVisionController({
     if (hadControl) manager.disarmReal?.(reason);
   }
 
+  function submitReal(code) {
+    const request = { label: "Orden solicitada · " + LOCAL_COMMANDS[code] };
+    const outcome = manager.submitVision(token, code, (phase, reason) => {
+      if (phase === "blocked") {
+        request.blocked = reason;
+        return;
+      }
+      if (phase === "confirmed") request.confirmed = true;
+      if (phase === "stopping") request.stopping = true;
+      const name = LOCAL_COMMANDS[code];
+      request.label = {
+        sent: "Orden enviada · " + name,
+        confirmed: name + " confirmado" + (request.stopping ? " · DETENER pendiente" : ""),
+        rejected: "Movimiento rechazado · " + name,
+        unconfirmed: "Movimiento sin ACK · " + name,
+        stopping: "DETENER pendiente" + (request.confirmed ? " · " + name + " confirmado" : ""),
+        stopped: request.confirmed ? name + " y DETENER confirmados" : "DETENER confirmado · Movimiento sin confirmar",
+        unsafe: "DETENER sin confirmar"
+      }[phase];
+      if (transaction === request) publish();
+    });
+
+    if (outcome === "started" || outcome === "held") {
+      if (outcome === "started") transaction = request;
+      activeCode = code;
+      decision = "Gesto estabilizado";
+      message = "";
+      return;
+    }
+    stability.requireNeutral();
+    activeCode = null;
+    const reason = {
+      busy: (request.blocked ?? "Control ocupado.") + " Vuelve a neutro.",
+      neutral: "Vuelve a neutro para intentar otra orden.",
+      forbidden: "Comando sin permiso.",
+      unauthorized: "Autorización de visión perdida."
+    }[outcome];
+    message = "Orden bloqueada · " + reason;
+    log("visión: orden bloqueada", { code, reason });
+    if (outcome === "unauthorized") stop(reason);
+  }
+
   async function recoverModel(error) {
     const active = tracker;
     const gpu = active?.delegate === "GPU";
@@ -140,9 +184,15 @@ export function createVisionController({
     }
     phase = detections.length ? "Mano detectada" : "Buscando mano";
     gesture = observe(sourceVideo, detections);
-    const neutral = gesture.neutral === true;
+    const real = manager.isReal();
+    const fresh = clock() - now < FRAME_TIMEOUT_MS;
+    const neutral = fresh && gesture.neutral === true;
+    const poseReady = (real ? gesture.poseConfidence : gesture.confidence) >= minimumConfidence;
+    const sideReady = !real || gesture.lateralConfidence >= MIN_REAL_LATERAL_CONFIDENCE;
     decision = token == null ? "Gestos deshabilitados" :
-      gesture.pose && gesture.confidence < minimumConfidence ? "Confianza de clasificación insuficiente" :
+      !fresh ? "Observación caducada" :
+      gesture.pose && !sideReady ? "Confianza de lateralidad insuficiente" :
+      gesture.pose && !poseReady ? "Confianza de clasificación insuficiente" :
       gesture.pose ? "Gesto válido" : gesture.label;
     if (neutral) {
       stableSince ??= now;
@@ -158,20 +208,48 @@ export function createVisionController({
     }
 
     if (token != null) {
-      const code = gesture.pose && gesture.confidence >= minimumConfidence ? gesture.code : undefined;
+      if (real && gesture.fist) {
+        safetyStop("Puño cerrado. DETENER de emergencia.");
+      } else if (!manager.heartbeat("vision", token)) {
+        stop("Autorización de visión perdida.");
+      } else {
+        processGesture();
+      }
+    }
+
+    renderer.draw(sourceVideo, detections);
+    publish();
+
+    function processGesture() {
+      if (real && manager.visionNeedsNeutral(token)) {
+        if (!neutral) {
+          stability.requireNeutral();
+          activeCode = null;
+          decision = "Vuelve a neutro para enviar otra orden";
+        }
+      }
+      const code = fresh && gesture.pose && poseReady && sideReady ? gesture.code : undefined;
       const changed = activeCode != null && code !== activeCode && !neutral;
       const valid = Boolean(neutral || code) && !changed;
-      const decision = stability.update({ code, valid, fist: gesture.fist, neutral, now });
-      if (decision.type === "DISARM") {
-        safetyStop(decision.reason);
-      } else if (decision.type === "PAUSE") {
+      const result = stability.update({
+        code, valid, fist: gesture.fist, neutral, now,
+        tracked: detections.some(({landmarks}) => validateLandmarks(landmarks)),
+        uncertainCode: !changed && fresh ? gesture.code : undefined,
+        conflict: gesture.conflict
+      });
+      if (result.type === "DISARM") {
+        safetyStop(result.reason);
+      } else if (result.type === "PAUSE") {
         activeCode = null;
         if (!manager.pause("vision", token, { neutral })) stop("Autorización perdida");
-        else message = !valid && !gesture.fist ? gesture.label : "";
-      } else if (!manager.heartbeat("vision", token)) {
-        stop("Autorización caducada");
-      } else if (activeCode !== code || (!manager.isReal() && code < 9 && now - lastDispatch >= 100)) {
-        if (!manager.submit("vision", token, code)) safetyStop("El controlador rechazó la orden.");
+        else if (valid) {
+          decision = result.reason;
+          if (neutral) message = "";
+        }
+      } else if (real) {
+        if (activeCode !== code) submitReal(code);
+      } else if (activeCode !== code || (code < 9 && now - lastDispatch >= 100)) {
+        if (!manager.submit("vision", token, code)) stop("El visor rechazó la orden.");
         else {
           activeCode = code;
           lastDispatch = now;
@@ -179,9 +257,6 @@ export function createVisionController({
         }
       }
     }
-
-    renderer.draw(sourceVideo, detections);
-    publish();
   }
 
   async function start() {
@@ -246,7 +321,7 @@ export function createVisionController({
   }
 
   function arm() {
-    const now = performance.now();
+    const now = clock();
     if (!camera?.running || token != null || !calibrated || stableSince == null ||
         now - stableSince < NEUTRAL_MS || now - lastFrame >= FRAME_TIMEOUT_MS) return false;
     token = manager.acquire("vision");
@@ -280,6 +355,7 @@ export function createVisionController({
   }
 
   function close() {
+    transaction = undefined;
     modelChanging = modelError = false;
     phase = "Sin fotogramas";
     if (startup) startup.cancelled = true;

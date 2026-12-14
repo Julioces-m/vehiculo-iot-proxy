@@ -207,7 +207,7 @@ export function bindModalityPanel(manager, {
 
     try {
       const { createVisionController } = await import(
-        "./vision/vision-controller.js?v=control-movil-v1"
+        "./vision/vision-controller.js?v=gestos-real-v1"
       );
 
       if (

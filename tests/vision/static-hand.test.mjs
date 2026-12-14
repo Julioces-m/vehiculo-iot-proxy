@@ -218,6 +218,8 @@ test("La visión pausa de inmediato ante conflicto o puño y exige palma antes d
   const documentBefore = globalThis.document;
   globalThis.document = { hidden: false };
   let frame, owner = "manual", closes = 0;
+  let clock = 0;
+  let emergencies = 0;
   let detections = [{landmarks: hand([0, 1, 2, 3]), handedness: "Right", handednessScore: .98}];
   let state;
   const commands = [];
@@ -227,7 +229,8 @@ test("La visión pausa de inmediato ante conflicto o puño y exige palma antes d
       snapshot: () => ({owner, generation: 1}),
       release() { owner = "manual"; },
       pause() { commands.push(11); return true; },
-      heartbeat: () => true, submit: (_, __, code) => { commands.push(code); return true; }, isReal: () => true
+      heartbeat: () => true, submitVision: (_, code) => { commands.push(code); return "started"; },
+      visionNeedsNeutral: () => false, isReal: () => true, disarmReal() { emergencies++; }
     },
     renderer: { draw() {}, clear() {} },
     makeCamera: () => ({
@@ -246,34 +249,39 @@ test("La visión pausa de inmediato ante conflicto o puño y exige palma antes d
       detect: () => detections,
       close() { closes++; }
     }),
-    onState: value => { state = value; }
+    onState: value => { state = value; },
+    clock: () => clock
   });
   try {
     await controller.start();
     const source = { videoWidth: 1, videoHeight: 1 };
-    const now = performance.now();
-    for (const delta of [-400, -350, -300, -150, 0]) frame(source, now + delta);
+    const sample = time => frame(source, clock = time);
+    for (const time of [0, 100, 200, 300]) sample(time);
     assert.equal(state.calibrated, true);
     assert.equal(controller.arm(), true);
     const right = {...detections[0], landmarks: hand([0])};
     detections = [right];
-    frame(source, now + 30);
-    frame(source, now + 260);
+    for (const time of [350, 470, 615]) sample(time);
     assert.equal(commands.at(-1), 1);
     detections.push({...right, handedness: "Left"});
-    frame(source, now + 280);
+    sample(695);
     assert.equal(commands.at(-1), 11);
     detections = [right];
-    frame(source, now + 520);
-    frame(source, now + 740);
+    for (const time of [790, 935, 1070, 1200, 1340]) sample(time);
     assert.equal(commands.filter(code => code === 1).length, 1);
+    assert.equal(emergencies, 0);
     detections = [right, {...right, handedness: "Unknown", landmarks: hand([])}];
-    frame(source, now + 760);
+    sample(1430);
     assert.equal(state.command, "DETENER");
+    assert.equal(emergencies, 1);
+    detections = [{...right, landmarks: hand([0, 1, 2, 3])}];
+    for (const time of [1500, 1600, 1700, 1800]) sample(time);
+    assert.equal(controller.arm(), true);
     detections = [];
-    frame(source, now + 800);
-    frame(source, now + 1380);
+    sample(1900);
+    sample(2420);
     assert.equal(owner, "manual");
+    assert.equal(emergencies, 2);
     controller.close();
     assert.equal(closes, 1);
     assert.equal(state.running, false);

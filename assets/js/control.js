@@ -1,4 +1,4 @@
-import { createInputManager } from "./modalities/input-manager.js?v=control-movil-v1";
+import { createInputManager } from "./modalities/input-manager.js?v=gestos-real-v1";
 // TWIN_MULTIMODAL_CONTROL_V1
 
 import { runLocalSequence } from "./twin-sequences.js";
@@ -387,20 +387,27 @@ export function createControl(api, { confirmMovement, onDenied, log = () => {} }
     return isDemo() || (auxiliaryAuthorized() && realReady());
   }
 
-  function startAuxiliaryPulse(code, duration = 500) {
+  function startAuxiliaryPulse(code, duration = 500, onProgress) {
     const state = motion?.snapshot();
-    if (!Number.isInteger(duration) || duration < 500 || duration > 1000 ||
-        !armed || !auxiliaryAvailable() || !auxiliaryPermits(code) || auxiliaryPulse ||
-        order || sequenceBusy() || !state || state.latched || state.stopping ||
-        state.active || state.moving) return null;
+    let blocked;
+    if (!Number.isInteger(duration) || duration < 500 || duration > 1000) blocked = "Duración no autorizada.";
+    else if (!armed || !auxiliaryAvailable() || !auxiliaryPermits(code) || !state) blocked = "Control REAL no disponible.";
+    else if (state.latched) blocked = "DETENER sin confirmar. Rearmado requerido.";
+    else if (state.stopping || order?.code === STOP || auxiliaryPulse?.stopping) blocked = "DETENER pendiente.";
+    else if (auxiliaryPulse || order || sequenceBusy() || state.active || state.moving) blocked = "Otra maniobra está en curso.";
+    if (blocked) {
+      onProgress?.("blocked", blocked);
+      return null;
+    }
 
-    const pulse = { controller: motion };
+    const pulse = { controller: motion, onProgress };
     const completion = new Promise(resolve => { pulse.finish = resolve; });
     auxiliaryPulse = pulse;
-    const acknowledgement = sendCommand(current, code, true);
+    const acknowledgement = sendCommand(current, code, true, () => onProgress?.("sent"));
     pulse.order = order;
     pulse.timer = setTimeout(stopAuxiliaryPulse, duration);
     acknowledgement.then(result => {
+      onProgress?.(result.confirmed ? "confirmed" : result.rejected ? "rejected" : "unconfirmed");
       if (!result.confirmed && auxiliaryPulse === pulse) stopAuxiliaryPulse();
     });
     return completion;
@@ -411,9 +418,11 @@ export function createControl(api, { confirmMovement, onDenied, log = () => {} }
     if (!pulse) return false;
     if (pulse.stopping) return pulse.stopping;
     clearTimeout(pulse.timer);
+    pulse.onProgress?.("stopping");
     pulse.stopping = pulse.controller.emergencyStop(pulse.order).then(async () => {
       const acknowledged = await pulse.order?.promise;
       const stopped = !pulse.controller.snapshot().latched;
+      pulse.onProgress?.(stopped ? "stopped" : "unsafe");
       if (auxiliaryPulse === pulse) auxiliaryPulse = null;
       if (motion === pulse.controller && (!acknowledged?.confirmed || !stopped) && armed) {
         armed = false;
@@ -671,7 +680,7 @@ export function createControl(api, { confirmMovement, onDenied, log = () => {} }
     document.dispatchEvent(new Event("modality:availability"));
   }
 
-  function sendCommand(context, code, auxiliary = false) {
+  function sendCommand(context, code, auxiliary = false, onSent) {
     if (code !== STOP && (sequenceBusy() ||
         (!auxiliary && (inputManager.isBusy() || selectedModality !== "manual")))) {
       return Promise.resolve({ rejected: true });
@@ -734,8 +743,12 @@ export function createControl(api, { confirmMovement, onDenied, log = () => {} }
         const response = await api.move(context.vehicle.id_vehiculo, code, context.vehicle.id_empresa,
           code === STOP ? { keepalive: true } : {
             signal: context.signal,
-            canSend: () => order === action && context === current && !isDemo() && armed &&
-              realReady() && (auxiliary ? auxiliaryAvailable() && auxiliaryPermits(code) : permits(code))
+            canSend: () => {
+              const permitted = order === action && context === current && !isDemo() && armed &&
+                realReady() && (auxiliary ? auxiliaryAvailable() && auxiliaryPermits(code) : permits(code));
+              if (permitted) onSent?.();
+              return permitted;
+            }
           });
         const event = response?.data;
         const confirmed = response?.status === "ok" && event?.estado === "ejecutado"

@@ -76,11 +76,12 @@ export function resolveHandGestures(detections) {
     return { ...INVALID, hand, label: "Lateralidad incierta" };
   }
   const requests = detections.filter(row => row.gesture.pose);
-  if (requests.length > 1) return { ...INVALID, hand, label: "Órdenes simultáneas" };
+  if (requests.length > 1) return { ...INVALID, hand, conflict: true, label: "Órdenes simultáneas" };
   if (detections.some(row => !row.gesture.pose && !row.gesture.neutral)) return { ...INVALID, hand };
   if (!requests.length) return { ...NEUTRAL, hand, code: 11 };
   const [{gesture, side, handednessScore}] = requests;
   return { ...gesture, hand: HAND_NAMES[side], code: POSES[gesture.pose][side],
+    poseConfidence: gesture.confidence, lateralConfidence: handednessScore ?? 0,
     confidence: Math.min(gesture.confidence, handednessScore ?? 0) };
 }
 

@@ -35,6 +35,7 @@ export function createInputManager({
   let mode;
   let completion;
   let requiresNeutral = false;
+  let visionPulse = null;
 
   function snapshot() {
     return {
@@ -68,6 +69,7 @@ export function createInputManager({
     mode = undefined;
     completion = undefined;
     requiresNeutral = false;
+    visionPulse = null;
 
     try {
       if (previousMode === "REAL" && wasActive) {
@@ -117,7 +119,19 @@ export function createInputManager({
       return;
     }
 
+    if (owner === "vision" && mode === "REAL") {
+      expireVisionPulse();
+      return;
+    }
     release("Entrada caducada");
+  }
+
+  function expireVisionPulse() {
+    if (!visionPulse || requiresNeutral) return;
+    requiresNeutral = true;
+    real.stop();
+    activeCode = null;
+    notify();
   }
 
   // TWIN_INPUT_HEARTBEAT_V1
@@ -133,7 +147,10 @@ export function createInputManager({
       return false;
     }
 
-    lastInput = now();
+    const received = now();
+    if (source === "vision" && mode === "REAL" && lastInput !== null &&
+        received - lastInput >= timeoutMs) expireVisionPulse();
+    lastInput = received;
 
     clearTimer();
     timer = setTimeout(expire, timeoutMs);
@@ -166,6 +183,9 @@ export function createInputManager({
   }
 
   function submit(source, token, code, duration) {
+    if (source === "vision" && mode === "REAL" && code !== STOP) {
+      return ["started", "held"].includes(submitVision(token, code, undefined, duration));
+    }
     if (!VALID_CODES.has(code)) return false;
     if (!heartbeat(source, token)) return false;
 
@@ -217,11 +237,39 @@ export function createInputManager({
     return true;
   }
 
+  function submitVision(token, code, onProgress, duration) {
+    if (mode !== "REAL" || !VALID_CODES.has(code) || code === STOP ||
+        !heartbeat("vision", token)) return "unauthorized";
+    if (!real.permits(code)) return "forbidden";
+    if (requiresNeutral) return "neutral";
+    if (activeCode === code) return "held";
+    if (activeCode !== null) {
+      requiresNeutral = true;
+      real.stop();
+      return "neutral";
+    }
+    const pulse = real.start(code, duration, onProgress);
+    if (!pulse) {
+      // Descartar la activación. La siguiente debe comenzar en neutro.
+      requiresNeutral = true;
+      return "busy";
+    }
+    completion = visionPulse = pulse;
+    activeCode = code;
+    void pulse.then(() => {
+      if (visionPulse === pulse) visionPulse = null;
+    });
+    notify();
+    return "started";
+  }
+
   return {
     acquire,
     heartbeat,
     pause,
     submit,
+    submitVision,
+    visionNeedsNeutral: token => owner === "vision" && generation === token && requiresNeutral,
     release,
     isReal: () => getMode() === "REAL",
     canMoveReal: () => getMode() === "REAL" && Boolean(real?.ready()),

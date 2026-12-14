@@ -283,12 +283,13 @@ test("REAL descarta la entrada sostenida y el cambio directo hasta volver a neut
   assert.equal(manager.acquire("sensors"), null);
   assert.equal(manager.submit("vision", token, 1), true);
   assert.equal(manager.submit("vision", token, 1), true);
-  assert.equal(manager.submit("vision", token, 4), true);
+  assert.equal(manager.submit("vision", token, 4), false);
   assert.deepEqual(commands, [1, 11]);
   manager.pause("vision", token);
-  manager.submit("vision", token, 4);
+  assert.equal(manager.submitVision(token, 4), "busy");
+  assert.equal(manager.snapshot().activeCode, null);
   stopping = false;
-  manager.submit("vision", token, 4);
+  assert.equal(manager.submitVision(token, 4), "neutral");
   assert.deepEqual(commands, [1, 11, 11]);
   manager.pause("vision", token);
   stopping = false;
@@ -303,6 +304,35 @@ test("REAL descarta la entrada sostenida y el cambio directo hasta volver a neut
   assert.equal(commands.at(-1), 1);
   manager.release();
   assert.equal(manager.submit("vision", token, 1), false);
+});
+
+test("El watchdog de visión detiene a los 200 ms, conserva la modalidad y exige neutro", () => {
+  let time = 0;
+  let stopped = 0;
+  const manager = createInputManager({
+    getMode: () => "REAL",
+    dispatch: assert.fail,
+    now: () => time,
+    real: {
+      ready: () => true, permits: () => true,
+      start: () => new Promise(() => {}),
+      stop() { stopped++; }
+    }
+  });
+  const token = manager.acquire("vision");
+  time = 205;
+  assert.equal(manager.heartbeat("vision", token), true);
+  assert.equal(stopped, 0);
+  assert.equal(manager.submitVision(token, 1), "started");
+  time += 200;
+  assert.equal(manager.heartbeat("vision", token), true);
+  assert.equal(stopped, 1);
+  assert.equal(manager.snapshot().owner, "vision");
+  assert.equal(manager.snapshot().activeCode, null);
+  assert.equal(manager.submitVision(token, 1), "neutral");
+  manager.pause("vision", token, { neutral: true });
+  assert.equal(manager.submitVision(token, 1), "started");
+  manager.release();
 });
 
 test("REAL detiene al perder la autorización o el heartbeat", async () => {
